@@ -734,9 +734,13 @@ bool AMDGPUAsmPrinter::doFinalization(Module &M) {
   // Pad with s_code_end to help tools and guard against instruction prefetch
   // causing stale data in caches. Arguably this should be done by the linker,
   // which is why this isn't done for Mesa.
-  // Don't do it if there is no code.
+  // Don't do it if there is no code, or if every function in the module is
+  // "amdgpu-exact-asm": the code section then holds only what was written.
   const MCSubtargetInfo &STI = *getGlobalSTI();
-  if ((AMDGPU::isGFX10Plus(STI) || AMDGPU::isGFX90A(STI)) &&
+  const bool AllExactAsm = all_of(M, [](const Function &F) {
+    return F.isDeclaration() || AMDGPU::isExactAsmFunction(F);
+  });
+  if (!AllExactAsm && (AMDGPU::isGFX10Plus(STI) || AMDGPU::isGFX90A(STI)) &&
       (TT.getOS() == Triple::AMDHSA || TT.getOS() == Triple::AMDPAL)) {
     MCSection *TextSect = getObjFileLowering().getTextSection();
     if (TextSect->hasInstructions()) {
@@ -754,10 +758,14 @@ bool AMDGPUAsmPrinter::doFinalization(Module &M) {
   RI.finalize(OutContext);
 
   // Switch section and emit all GPR maximums within the processed module.
+  // The symbols carry no data, so an all exact-asm module does not create the
+  // (empty) section.
   OutStreamer->pushSection();
-  MCSectionELF *MaxGPRSection =
-      OutContext.getELFSection(".AMDGPU.gpr_maximums", ELF::SHT_PROGBITS, 0);
-  OutStreamer->switchSection(MaxGPRSection);
+  if (!AllExactAsm) {
+    MCSectionELF *MaxGPRSection =
+        OutContext.getELFSection(".AMDGPU.gpr_maximums", ELF::SHT_PROGBITS, 0);
+    OutStreamer->switchSection(MaxGPRSection);
+  }
   getTargetStreamer()->EmitMCResourceMaximums(
       RI.getMaxVGPRSymbol(OutContext), RI.getMaxAGPRSymbol(OutContext),
       RI.getMaxSGPRSymbol(OutContext), RI.getMaxNamedBarrierSymbol(OutContext));
