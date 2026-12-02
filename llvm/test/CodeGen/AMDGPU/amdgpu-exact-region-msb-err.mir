@@ -1,0 +1,37 @@
+# RUN: not llc -mtriple=amdgcn -mcpu=gfx1250 -run-pass=amdgpu-lower-vgpr-encoding -verify-machineinstrs -o /dev/null %s 2>&1 | FileCheck %s
+
+# Inside an exact region the VGPR MSB mode is the author's (0 at begin):
+# operands the mode in effect cannot reach are errors, including a mode that
+# differs between the region entry and the back-edge.
+
+# CHECK: error: {{.*}}in function region_no_switch {{.*}}: user-owned VGPR MSB: operand dst needs MSB 1 but the current s_set_vgpr_msb mode (0x0) has dst=0 in: $vgpr300 = V_MOV_B32_e32 $vgpr1
+# CHECK: error: {{.*}}in function region_backedge_mismatch {{.*}}: user-owned VGPR MSB: the s_set_vgpr_msb mode is not known here (predecessors disagree or an unparsable switch) in: $vgpr3 = V_MOV_B32_e32 $vgpr4
+---
+name: region_no_switch
+tracksRegLiveness: false
+body: |
+  bb.0:
+    EXACT_REGION_BEGIN 509
+    $vgpr300 = V_MOV_B32_e32 $vgpr1, implicit $exec
+    EXACT_REGION_END
+    S_ENDPGM 0
+...
+---
+name: region_backedge_mismatch
+tracksRegLiveness: false
+body: |
+  bb.0:
+    EXACT_REGION_BEGIN 509
+    S_BRANCH %bb.1
+
+  bb.1:
+    $vgpr3 = V_MOV_B32_e32 $vgpr4, implicit $exec
+    INLINEASM &"s_set_vgpr_msb 0x40", 1
+    $vgpr300 = V_MOV_B32_e32 $vgpr2, implicit $exec
+    S_CBRANCH_SCC1 %bb.1, implicit undef $scc
+    S_BRANCH %bb.2
+
+  bb.2:
+    EXACT_REGION_END
+    S_ENDPGM 0
+...

@@ -53,6 +53,7 @@
 
 #include "AMDGPULowerVGPREncoding.h"
 #include "AMDGPU.h"
+#include "AMDGPUExactRegion.h"
 #include "GCNSubtarget.h"
 #include "SIDefines.h"
 #include "SIInstrInfo.h"
@@ -145,8 +146,13 @@ class AMDGPULowerVGPREncoding {
 public:
   bool run(MachineFunction &MF);
 
-  /// User-owned MSB mode: track and check, insert nothing.
-  bool runUserMode(MachineFunction &MF);
+  /// User-owned MSB mode: track and check, insert nothing. With \p Regions,
+  /// only inside exact regions (mode 0 at each begin marker); the mode the
+  /// author leaves at each end marker is recorded in ExitModes (Mode, or -1
+  /// if unknown).
+  bool runUserMode(MachineFunction &MF,
+                   const AMDGPU::ExactRegionInfo *Regions = nullptr);
+  DenseMap<const MachineInstr *, int> ExitModes;
 
 private:
   const SIInstrInfo *TII;
@@ -643,7 +649,8 @@ static bool applyUserMSBSwitch(const MachineInstr &MI, const GCNSubtarget &ST,
   return Found;
 }
 
-bool AMDGPULowerVGPREncoding::runUserMode(MachineFunction &MF) {
+bool AMDGPULowerVGPREncoding::runUserMode(
+    MachineFunction &MF, const AMDGPU::ExactRegionInfo *Regions) {
   const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
   TII = ST.getInstrInfo();
   TRI = ST.getRegisterInfo();
@@ -655,13 +662,19 @@ bool AMDGPULowerVGPREncoding::runUserMode(MachineFunction &MF) {
     Changed = false;
     for (MachineBasicBlock *B : RPOT) {
       UserMSBState S;
-      if (B == &MF.front())
+      if (B == &MF.front() && !Regions)
         S = UserMSBState::known(0);
       for (MachineBasicBlock *P : B->predecessors())
         S.meet(Out.lookup(P));
       In[B] = S;
-      for (const MachineInstr &MI : B->instrs())
-        applyUserMSBSwitch(MI, ST, S);
+      for (const MachineInstr &MI : B->instrs()) {
+        if (Regions && AMDGPU::isExactRegionBegin(MI))
+          S = UserMSBState::known(0);
+        else if (Regions && AMDGPU::isExactRegionEnd(MI))
+          S = UserMSBState();
+        else
+          applyUserMSBSwitch(MI, ST, S);
+      }
       if (!(Out.lookup(B) == S)) {
         Out[B] = S;
         Changed = true;
@@ -687,6 +700,19 @@ bool AMDGPULowerVGPREncoding::runUserMode(MachineFunction &MF) {
     if (S.Kind == UserMSBState::Unknown) // unreachable block
       S = UserMSBState::known(0);
     for (MachineInstr &MI : B.instrs()) {
+      if (Regions) {
+        if (AMDGPU::isExactRegionBegin(MI)) {
+          S = UserMSBState::known(0);
+          continue;
+        }
+        if (AMDGPU::isExactRegionEnd(MI)) {
+          ExitModes[&MI] = S.Kind == UserMSBState::Known ? (int)S.Mode : -1;
+          S = UserMSBState();
+          continue;
+        }
+        if (!Regions->contains(MI))
+          continue;
+      }
       if (applyUserMSBSwitch(MI, ST, S) || MI.isMetaInstruction() ||
           MI.isInlineAsm() || MI.isBundle())
         continue;
@@ -768,18 +794,64 @@ bool AMDGPULowerVGPREncoding::run(MachineFunction &MF) {
                     << " ***\n");
 
   bool Changed = false;
+
+  // Exact regions: the mode is 0 at every begin marker (set here, before the
+  // marker), the author owns it inside (checked like the user-owned mode), and
+  // after an end marker this pass continues from the mode the author left.
+  AMDGPU::ExactRegionInfo Regions(MF);
+  ExitModes.clear();
+  if (!Regions.empty()) {
+    Changed |= runUserMode(MF, &Regions);
+    TII = ST.getInstrInfo();
+    TRI = ST.getRegisterInfo();
+  }
+  auto ZeroMode = [] {
+    ModeTy Mode;
+    for (OpMode &Op : Mode.Ops)
+      Op.MSBits = 0;
+    return Mode;
+  };
+
   ClauseLen = ClauseRemaining = 0;
   CurrentMode = {};
   for (auto &MBB : MF) {
     MostRecentModeSet = nullptr;
     XCntIsZero = false;
     this->MBB = &MBB;
+    bool InRegion = !Regions.empty() && Regions.isInRegionAtEntry(MBB);
 
     LLVM_DEBUG(dbgs() << "BB#" << MBB.getNumber() << ' ' << MBB.getName()
                       << ":\n");
 
     for (auto &MI : llvm::make_early_inc_range(MBB.instrs())) {
-      if (MI.isMetaInstruction())
+      if (AMDGPU::isExactRegionBegin(MI)) {
+        resetMode(MI.getIterator());
+        MostRecentModeSet = nullptr;
+        ClauseRemaining = 0;
+        InRegion = true;
+        continue;
+      }
+      if (AMDGPU::isExactRegionEnd(MI)) {
+        InRegion = false;
+        MostRecentModeSet = nullptr;
+        XCntIsZero = false;
+        ClauseRemaining = 0;
+        int Exit = ExitModes.lookup_or(&MI, -1);
+        if (Exit >= 0) {
+          for (auto [I, Op] : enumerate(CurrentMode.Ops))
+            Op.MSBits = (Exit >> (I * BitsPerField)) & 3;
+        } else {
+          // Unknown author mode: establish 0 right after the marker.
+          MostRecentModeSet =
+              BuildMI(MBB, std::next(MI.getIterator()), {},
+                      TII->get(AMDGPU::S_SET_VGPR_MSB))
+                  .addImm(0);
+          CurrentMode = ZeroMode();
+          Changed = true;
+        }
+        continue;
+      }
+      if (InRegion || MI.isMetaInstruction())
         continue;
 
       if (MI.isTerminator() || MI.isCall()) {
@@ -832,6 +904,13 @@ bool AMDGPULowerVGPREncoding::run(MachineFunction &MF) {
 
       if (ClauseRemaining)
         --ClauseRemaining;
+    }
+
+    // A block ending inside an exact region leaves the mode to the author;
+    // blocks outside start from mode 0.
+    if (InRegion) {
+      CurrentMode = ZeroMode();
+      continue;
     }
 
     // Reset the mode if we are falling through.
