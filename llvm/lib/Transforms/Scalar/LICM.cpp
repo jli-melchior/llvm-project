@@ -264,6 +264,8 @@ PreservedAnalyses LICMPass::run(Loop &L, LoopAnalysisManager &AM,
                                 LoopStandardAnalysisResults &AR, LPMUpdater &) {
   if (!AR.MSSA)
     reportFatalUsageError("LICM requires MemorySSA (loop-mssa)");
+  if (keepsCodeLayout(*L.getHeader()->getParent()))
+    return PreservedAnalyses::all();
 
   // For the new PM, we also can't use OptimizationRemarkEmitter as an analysis
   // pass.  Function analyses need to be preserved across loop transformations
@@ -297,6 +299,8 @@ PreservedAnalyses LNICMPass::run(LoopNest &LN, LoopAnalysisManager &AM,
                                  LPMUpdater &) {
   if (!AR.MSSA)
     reportFatalUsageError("LNICM requires MemorySSA (loop-mssa)");
+  if (keepsCodeLayout(*LN.getParent()))
+    return PreservedAnalyses::all();
 
   // For the new PM, we also can't use OptimizationRemarkEmitter as an analysis
   // pass.  Function analyses need to be preserved across loop transformations

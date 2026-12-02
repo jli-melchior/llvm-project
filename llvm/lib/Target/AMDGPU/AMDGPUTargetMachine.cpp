@@ -1023,6 +1023,22 @@ parseAMDGPUAttributorPassOptions(StringRef Params) {
   return Result;
 }
 
+namespace {
+/// The IR pipeline counterpart of AMDGPUExactAsmKeepLayout: a function with
+/// exact regions (or "amdgpu-exact-asm") gets "keep-code-layout" before the
+/// optimization pipeline, so LICM/LSR do not hoist code out of a region loop.
+struct AMDGPUExactRegionKeepLayoutPass
+    : RequiredPassInfoMixin<AMDGPUExactRegionKeepLayoutPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    for (Function &F : M)
+      if (!F.isDeclaration() && !keepsCodeLayout(F) &&
+          (AMDGPU::isExactAsmFunction(F) || AMDGPU::hasExactRegions(F)))
+        F.addFnAttr(KeepCodeLayoutAttr);
+    return PreservedAnalyses::all();
+  }
+};
+} // end anonymous namespace
+
 void AMDGPUTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
 
 #define GET_PASS_REGISTRY "AMDGPUPassRegistry.def"
@@ -1037,6 +1053,12 @@ void AMDGPUTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
           return true;
         }
         return false;
+      });
+
+  PB.registerPipelineStartEPCallback(
+      [this](ModulePassManager &PM, OptimizationLevel) {
+        if (getTargetTriple().isAMDGCN())
+          PM.addPass(AMDGPUExactRegionKeepLayoutPass());
       });
 
   PB.registerScalarOptimizerLateEPCallback(
