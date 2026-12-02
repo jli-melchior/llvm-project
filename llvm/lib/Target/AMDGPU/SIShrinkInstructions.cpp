@@ -24,6 +24,13 @@ STATISTIC(NumLiteralConstantsFolded,
 
 using namespace llvm;
 
+// Hand-scheduled code may want "s_mov_b32 sN, <literal>" kept as written.
+static cl::opt<bool> ShrinkSMovK(
+    "amdgpu-shrink-s-movk",
+    cl::desc("Rewrite s_mov_b32 of a 16-bit literal as s_movk_i32 (or an "
+             "inline-constant op) in SIShrinkInstructions"),
+    cl::init(true), cl::Hidden);
+
 namespace {
 
 enum ChangeKind { None, UpdateHint, UpdateInst };
@@ -971,7 +978,7 @@ bool SIShrinkInstructions::run(MachineFunction &MF) {
       }
 
       // Try to use S_MOVK_I32, which will save 4 bytes for small immediates.
-      if (MI.getOpcode() == AMDGPU::S_MOV_B32) {
+      if (MI.getOpcode() == AMDGPU::S_MOV_B32 && ShrinkSMovK) {
         const MachineOperand &Dst = MI.getOperand(0);
         MachineOperand &Src = MI.getOperand(1);
 
