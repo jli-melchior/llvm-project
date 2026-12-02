@@ -24,6 +24,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/CodeGen/MachineBlockPlacement.h"
 #include "BranchFolding.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -642,7 +643,7 @@ public:
   MachineBlockPlacementLegacy() : MachineFunctionPass(ID) {}
 
   bool runOnMachineFunction(MachineFunction &MF) override {
-    if (skipFunction(MF.getFunction()))
+    if (skipFunction(MF.getFunction()) || keepsCodeLayout(MF.getFunction()))
       return false;
 
     auto *MBPI =

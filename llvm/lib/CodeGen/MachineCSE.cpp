@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/CodeGen/MachineCSE.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/ScopedHashTable.h"
@@ -940,7 +941,8 @@ bool MachineCSEImpl::run(MachineFunction &MF) {
   MRI = &MF.getRegInfo();
   LookAheadLimit = TII->getMachineCSELookAheadLimit();
   bool ChangedPRE, ChangedCSE;
-  ChangedPRE = PerformSimplePRE(DT);
+  ChangedPRE =
+      !keepsCodeLayout(MF.getFunction()) && PerformSimplePRE(DT);
   ChangedCSE = PerformCSE(DT->getRootNode());
   releaseMemory();
   return ChangedPRE || ChangedCSE;

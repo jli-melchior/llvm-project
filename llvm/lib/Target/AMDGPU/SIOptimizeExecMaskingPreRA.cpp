@@ -16,6 +16,7 @@
 #include "AMDGPU.h"
 #include "AMDGPULaneMaskUtils.h"
 #include "GCNSubtarget.h"
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/CodeGen/LiveIntervals.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/InitializePasses.h"
@@ -352,7 +353,7 @@ SIOptimizeExecMaskingPreRAPass::run(MachineFunction &MF,
 
 bool SIOptimizeExecMaskingPreRALegacy::runOnMachineFunction(
     MachineFunction &MF) {
-  if (skipFunction(MF.getFunction()))
+  if (skipFunction(MF.getFunction()) || keepsCodeLayout(MF.getFunction()))
     return false;
 
   auto *LIS = &getAnalysis<LiveIntervalsWrapperPass>().getLIS();
