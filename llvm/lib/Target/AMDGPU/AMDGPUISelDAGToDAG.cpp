@@ -21,6 +21,7 @@
 #include "SIMachineFunctionInfo.h"
 #include "llvm/Analysis/UniformityAnalysis.h"
 #include "llvm/CodeGen/FunctionLoweringInfo.h"
+#include "llvm/CodeGen/SchedulerRegistry.h"
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
 #include "llvm/CodeGen/SelectionDAGNodes.h"
@@ -952,6 +953,15 @@ bool AMDGPUDAGToDAGISel::isSDWAOperand(const SDNode *N) const {
       return (RHS->getZExtValue() % 8) == 0;
 
   return false;
+}
+
+// "amdgpu-exact-asm" emits instructions in IR order: the "source" list
+// scheduler keeps that order (and the order strict register pins rely on),
+// whatever -pre-RA-sched says.
+ScheduleDAGSDNodes *AMDGPUDAGToDAGISel::createRequiredScheduler() {
+  if (AMDGPU::isExactAsmFunction(MF->getFunction()))
+    return createSourceListDAGScheduler(this, OptLevel);
+  return nullptr;
 }
 
 bool AMDGPUDAGToDAGISel::isScalarAddSubU32(const SDNode *N) const {

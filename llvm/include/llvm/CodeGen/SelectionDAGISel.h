@@ -105,6 +105,10 @@ public:
   /// instruction selection starts.
   virtual void PreprocessISelDAG() {}
 
+  /// Return a scheduler the target requires for the current function, which
+  /// takes precedence over -pre-RA-sched, or nullptr for the normal choice.
+  virtual ScheduleDAGSDNodes *createRequiredScheduler() { return nullptr; }
+
   /// PostprocessISelDAG() - This hook allows the target to hack on the graph
   /// right after selection.
   virtual void PostprocessISelDAG() {}
