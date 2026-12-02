@@ -1436,6 +1436,10 @@ Error GCNTargetMachine::buildCodeGenPipeline(
 
 ScheduleDAGInstrs *
 GCNTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
+  // Keep instruction order: a scheduler that builds no DAG and moves nothing.
+  if (AMDGPU::isExactAsmFunction(C->MF->getFunction()))
+    return createGCNNoopPostMachineScheduler(C);
+
   const GCNSubtarget &ST = C->MF->getSubtarget<GCNSubtarget>();
   if (ST.enableSIScheduler())
     return createSIMachineScheduler(C);
@@ -1467,7 +1471,8 @@ GCNTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
 
 ScheduleDAGInstrs *
 GCNTargetMachine::createPostMachineScheduler(MachineSchedContext *C) const {
-  if (useNoopPostScheduler(C->MF->getFunction()))
+  if (useNoopPostScheduler(C->MF->getFunction()) ||
+      AMDGPU::isExactAsmFunction(C->MF->getFunction()))
     return createGCNNoopPostMachineScheduler(C);
 
   ScheduleDAGMI *DAG =

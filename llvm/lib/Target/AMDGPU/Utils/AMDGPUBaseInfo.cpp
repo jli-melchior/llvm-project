@@ -1490,6 +1490,10 @@ bool shouldEmitConstantsToTextSection(const Triple &TT) {
   return TT.getArch() == Triple::r600;
 }
 
+bool isExactAsmFunction(const Function &F) {
+  return F.getFnAttribute("amdgpu-exact-asm").getValueAsString() == "true";
+}
+
 static bool isValidRegPrefix(char C) {
   return C == 'v' || C == 's' || C == 'a';
 }

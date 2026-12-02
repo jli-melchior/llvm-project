@@ -10484,6 +10484,9 @@ SIInstrInfo::CreateTargetPostRAHazardRecognizer(const InstrItineraryData *II,
 ScheduleHazardRecognizer *
 SIInstrInfo::CreateTargetPostRAHazardRecognizer(const MachineFunction &MF,
                                                 MachineLoopInfo *MLI) const {
+  // No recognizer: PostRAHazardRecognizer then inserts no nops or fixups.
+  if (AMDGPU::isExactAsmFunction(MF.getFunction()))
+    return nullptr;
   return new GCNHazardRecognizer(
       MF, GCNHazardRecognizer::OperatingMode::HazardRecognizerMode, MLI);
 }

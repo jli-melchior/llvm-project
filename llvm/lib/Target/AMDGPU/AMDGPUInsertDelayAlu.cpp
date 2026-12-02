@@ -485,7 +485,7 @@ public:
                       << "\n");
 
     ST = &MF.getSubtarget<GCNSubtarget>();
-    if (!ST->hasDelayAlu())
+    if (!ST->hasDelayAlu() || AMDGPU::isExactAsmFunction(MF.getFunction()))
       return false;
 
     SIMachineFunctionInfo &MFI = *MF.getInfo<SIMachineFunctionInfo>();
