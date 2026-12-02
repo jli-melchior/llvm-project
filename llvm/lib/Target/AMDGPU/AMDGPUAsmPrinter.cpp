@@ -249,6 +249,8 @@ void AMDGPUAsmPrinter::endFunction(const MachineFunction *MF) {
   // size. At this point .Lfunc_end has been emitted (by the base AsmPrinter)
   // right after the function code, so (Lfunc_end - func_sym) gives the
   // exact function code size in bytes.
+  // "amdgpu-inst-pref-size"="N" sets the field to N (clamped to the field
+  // width) instead.
   if (STM.hasInstPrefSize()) {
     const MCExpr *CodeSizeExpr = MCBinaryExpr::createSub(
         MCSymbolRefExpr::create(getFunctionEnd(), OutContext),
@@ -256,8 +258,16 @@ void AMDGPUAsmPrinter::endFunction(const MachineFunction *MF) {
 
     uint32_t Mask, Shift, Width, CacheLineSize;
     STM.getInstPrefSizeArgs(Mask, Shift, Width, CacheLineSize);
-    const MCExpr *InstPrefSize =
-        AMDGPUMCExpr::createInstPrefSize(CodeSizeExpr, Ctx);
+    const Function &F = MF->getFunction();
+    const MCExpr *InstPrefSize;
+    if (F.hasFnAttribute("amdgpu-inst-pref-size"))
+      InstPrefSize = MCConstantExpr::create(
+          std::min<uint64_t>(
+              F.getFnAttributeAsParsedInteger("amdgpu-inst-pref-size"),
+              (1u << Width) - 1),
+          Ctx);
+    else
+      InstPrefSize = AMDGPUMCExpr::createInstPrefSize(CodeSizeExpr, Ctx);
     KD.compute_pgm_rsrc3 =
         setBits(KD.compute_pgm_rsrc3, InstPrefSize, Mask, Shift, Ctx);
   }
