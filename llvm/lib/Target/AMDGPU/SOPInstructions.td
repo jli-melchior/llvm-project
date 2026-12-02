@@ -2076,6 +2076,17 @@ let AddedComplexity = 20 in {
     (S_CSELECT_B32 SSrc_b32:$src0, SSrc_b32:$src1)
   >;
 
+  // 64-bit uniform selects are only left whole by LowerSELECT when
+  // SITargetLowering::useScalarCSelectB64 is true.
+  def : GCNPat<
+    (i64 (UniformSelect i64:$src0, i64:$src1)),
+    (S_CSELECT_B64 SSrc_b64:$src0, SSrc_b64:$src1)
+  >;
+  def : GCNPat<
+    (v2i32 (UniformSelect v2i32:$src0, v2i32:$src1)),
+    (S_CSELECT_B64 SSrc_b64:$src0, SSrc_b64:$src1)
+  >;
+
   // TODO: The predicate should not be necessary, but enabling this pattern for
   // all subtargets generates worse code in some cases.
   let OtherPredicates = [HasPseudoScalarTrans] in
@@ -2083,6 +2094,22 @@ let AddedComplexity = 20 in {
     (f32 (UniformSelect f32:$src0, f32:$src1)),
     (S_CSELECT_B32 SSrc_b32:$src0, SSrc_b32:$src1)
   >;
+}
+
+// Uniform i32 add/sub without nsw as the _U32 form (only SCC differs), when
+// requested (see SITargetLowering::useScalarAddSubU32). nsw keeps _I32, which
+// is also what SIShrinkInstructions turns into s_addk_i32.
+def ScalarAddU32Frag : PatFrag<(ops node:$src0, node:$src1),
+                               (add node:$src0, node:$src1),
+                               [{ return isScalarAddSubU32(N); }]>;
+def ScalarSubU32Frag : PatFrag<(ops node:$src0, node:$src1),
+                               (sub node:$src0, node:$src1),
+                               [{ return isScalarAddSubU32(N); }]>;
+let AddedComplexity = 1 in {
+  def : GCNPat<(i32 (ScalarAddU32Frag i32:$src0, i32:$src1)),
+               (S_ADD_U32 SSrc_b32:$src0, SSrc_b32:$src1)>;
+  def : GCNPat<(i32 (ScalarSubU32Frag i32:$src0, i32:$src1)),
+               (S_SUB_U32 SSrc_b32:$src0, SSrc_b32:$src1)>;
 }
 
 // Higher complexity to prefer scalar over VALU patterns for uniform values.

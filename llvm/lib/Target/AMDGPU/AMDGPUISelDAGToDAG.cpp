@@ -954,6 +954,13 @@ bool AMDGPUDAGToDAGISel::isSDWAOperand(const SDNode *N) const {
   return false;
 }
 
+bool AMDGPUDAGToDAGISel::isScalarAddSubU32(const SDNode *N) const {
+  if (N->isDivergent() || N->getFlags().hasNoSignedWrap())
+    return false;
+  const auto *TLI = static_cast<const SITargetLowering *>(getTargetLowering());
+  return TLI->useScalarAddSubU32(*MF);
+}
+
 bool AMDGPUDAGToDAGISel::isUniformBr(const SDNode *N) const {
   const BasicBlock *BB = FuncInfo->MBB->getBasicBlock();
   const Instruction *Term = BB->getTerminator();

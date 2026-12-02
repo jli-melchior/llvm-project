@@ -71,6 +71,27 @@ static cl::opt<bool> UseDivergentRegisterIndexing(
     cl::desc("Use indirect register addressing for divergent indexes"),
     cl::init(false));
 
+static cl::opt<bool> ScalarAddSubU32(
+    "amdgpu-scalar-addsub-u32", cl::Hidden,
+    cl::desc("Select uniform i32 add/sub without nsw to s_add_u32/s_sub_u32 "
+             "(s_add_co_u32/s_sub_co_u32 on GFX12+); implied by "
+             "\"amdgpu-exact-asm\""),
+    cl::init(false));
+
+static cl::opt<bool> ScalarCSelectB64(
+    "amdgpu-scalar-cselect-b64", cl::Hidden,
+    cl::desc("Select uniform 64-bit selects to a single s_cselect_b64; "
+             "implied by \"amdgpu-exact-asm\""),
+    cl::init(false));
+
+bool SITargetLowering::useScalarAddSubU32(const MachineFunction &MF) const {
+  return ScalarAddSubU32 || AMDGPU::isExactAsmFunction(MF.getFunction());
+}
+
+bool SITargetLowering::useScalarCSelectB64(const MachineFunction &MF) const {
+  return ScalarCSelectB64 || AMDGPU::isExactAsmFunction(MF.getFunction());
+}
+
 static DenormalFPEnv getDenormalFPEnv(const MachineFunction &MF) {
   return MF.getInfo<SIMachineFunctionInfo>()->getMode().getDenormalFPEnv();
 }
@@ -13742,6 +13763,11 @@ SDValue SITargetLowering::LowerSELECT(SDValue Op, SelectionDAG &DAG) const {
     return splitTernaryVectorOp(Op, DAG);
 
   assert(VT.getSizeInBits() == 64);
+
+  // Keep a uniform 64-bit select whole; it is matched to S_CSELECT_B64.
+  if ((VT == MVT::i64 || VT == MVT::v2i32) && !Op->isDivergent() &&
+      useScalarCSelectB64(DAG.getMachineFunction()))
+    return Op;
 
   SDLoc DL(Op);
   SDValue Cond = DAG.getFreeze(Op.getOperand(0));

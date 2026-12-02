@@ -275,6 +275,17 @@ private:
   unsigned isCFIntrinsic(const SDNode *Intr) const;
 
 public:
+  /// \returns True if a uniform i32 add/sub without the nsw flag should be
+  /// selected to S_ADD_U32/S_SUB_U32 rather than S_ADD_I32/S_SUB_I32 (the two
+  /// only differ in how SCC is set). On for "amdgpu-exact-asm" functions and
+  /// with -amdgpu-scalar-addsub-u32.
+  bool useScalarAddSubU32(const MachineFunction &MF) const;
+
+  /// \returns True if a uniform 64-bit select should be selected to a single
+  /// S_CSELECT_B64 instead of being split into two S_CSELECT_B32. On for
+  /// "amdgpu-exact-asm" functions and with -amdgpu-scalar-cselect-b64.
+  bool useScalarCSelectB64(const MachineFunction &MF) const;
+
   /// \returns True if fixup needs to be emitted for given global value \p GV,
   /// false otherwise.
   bool shouldEmitFixup(const GlobalValue *GV) const;

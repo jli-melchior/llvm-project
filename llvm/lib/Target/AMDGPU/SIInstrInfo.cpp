@@ -8367,6 +8367,13 @@ void SIInstrInfo::moveToVALUImpl(
   switch (Opcode) {
   default:
     break;
+  case AMDGPU::S_ADD_U32:
+  case AMDGPU::S_SUB_U32:
+    // Selected for a plain add/sub (see SITargetLowering::useScalarAddSubU32)
+    // when the carry-out is unused: treat it like the _I32 form.
+    if (!Inst.getOperand(3).isDead())
+      break;
+    [[fallthrough]];
   case AMDGPU::S_ADD_I32:
   case AMDGPU::S_SUB_I32: {
     // FIXME: The u32 versions currently selected use the carry.
@@ -9064,10 +9071,12 @@ SIInstrInfo::moveScalarAddSub(SIInstrWorklist &Worklist, MachineInstr &Inst,
     Register ResultReg = MRI.createVirtualRegister(&AMDGPU::VGPR_32RegClass);
 
     unsigned Opc = Inst.getOpcode();
-    assert(Opc == AMDGPU::S_ADD_I32 || Opc == AMDGPU::S_SUB_I32);
+    assert(Opc == AMDGPU::S_ADD_I32 || Opc == AMDGPU::S_SUB_I32 ||
+           Opc == AMDGPU::S_ADD_U32 || Opc == AMDGPU::S_SUB_U32);
 
-    unsigned NewOpc = Opc == AMDGPU::S_ADD_I32 ?
-      AMDGPU::V_ADD_U32_e64 : AMDGPU::V_SUB_U32_e64;
+    unsigned NewOpc = (Opc == AMDGPU::S_ADD_I32 || Opc == AMDGPU::S_ADD_U32)
+                          ? AMDGPU::V_ADD_U32_e64
+                          : AMDGPU::V_SUB_U32_e64;
 
     assert(Inst.getOperand(3).getReg() == AMDGPU::SCC);
     Inst.removeOperand(3);
