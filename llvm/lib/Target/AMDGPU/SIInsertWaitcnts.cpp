@@ -24,6 +24,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AMDGPU.h"
+#include "AMDGPUExactRegion.h"
 #include "AMDGPUHWEvents.h"
 #include "AMDGPUWaitcntUtils.h"
 #include "GCNSubtarget.h"
@@ -453,6 +454,16 @@ public:
                     MachineBasicBlock *Block) const;
   bool insertForcedWaitAfter(MachineInstr &Inst, MachineBasicBlock &Block,
                              WaitcntBrackets &ScoreBrackets);
+  /// Exact regions of the function (see AMDGPUExactRegion.h).
+  AMDGPU::ExactRegionInfo Regions;
+  /// The waits to insert before the region opened by \p Begin.
+  AMDGPU::Waitcnt getExactRegionEntryWait(const MachineInstr &Begin,
+                                          WaitcntBrackets &ScoreBrackets) const;
+  /// Account for \p Inst inside an exact region: leave it alone (except to
+  /// give a soft wait its hard opcode) but keep the brackets up to date.
+  bool trackExactRegionInst(MachineInstr &Inst,
+                            WaitcntBrackets &ScoreBrackets);
+
   bool insertWaitcntInBlock(MachineFunction &MF, MachineBasicBlock &Block,
                             WaitcntBrackets &ScoreBrackets);
   /// Removes redundant Soft Xcnt Waitcnts in \p Block emitted by the Memory
@@ -3077,10 +3088,83 @@ public:
 } // namespace
 
 // Generate s_waitcnt instructions where needed.
+AMDGPU::Waitcnt
+SIInsertWaitcnts::getExactRegionEntryWait(const MachineInstr &Begin,
+                                          WaitcntBrackets &ScoreBrackets) const {
+  AMDGPU::Waitcnt Wait;
+  unsigned Mask = AMDGPU::exactRegionFlushMask(Begin);
+  for (AMDGPU::InstCounterType T : AMDGPU::inst_counter_types(
+           std::min(MaxCounter, AMDGPU::NUM_EXTENDED_INST_CNTS)))
+    if (Mask & (1u << T))
+      Wait.set(T, 0);
+  // Expert mode tracks the VALU dependency counters here; they belong to the
+  // hazard part of the entry policy.
+  if (IsExpertMode && AMDGPU::exactRegionResolvesEntryHazards(Begin))
+    for (AMDGPU::InstCounterType T :
+         {AMDGPU::VA_VDST_RD, AMDGPU::VA_VDST_WR, AMDGPU::VM_VSRC})
+      Wait.set(T, 0);
+  ScoreBrackets.simplifyWaitcnt(Wait);
+  // simplifyWaitcnt does not cover every counter (e.g. TENSOR_CNT); nothing
+  // pending means nothing to wait for.
+  for (AMDGPU::InstCounterType T : AMDGPU::inst_counter_types(MaxCounter))
+    if (Wait.get(T) != ~0u && !ScoreBrackets.hasPendingEvent(T))
+      Wait.set(T, ~0u);
+  return Wait;
+}
+
+bool SIInsertWaitcnts::trackExactRegionInst(MachineInstr &Inst,
+                                            WaitcntBrackets &ScoreBrackets) {
+  bool Modified = false;
+  if (isNonWaitcntMetaInst(Inst))
+    return false;
+  if (isWaitInstr(Inst)) {
+    // Keep the author's wait verbatim. A soft wait (from the memory legalizer)
+    // has no encoding; give it its hard opcode with the same count.
+    unsigned Opc = SIInstrInfo::getNonSoftWaitcntOpcode(Inst.getOpcode());
+    if (Opc != Inst.getOpcode()) {
+      Inst.setDesc(TII.get(Opc));
+      Modified = true;
+    }
+    AMDGPU::IsaVersion IV = AMDGPU::getIsaVersion(ST.getCPU());
+    AMDGPU::Waitcnt Wait;
+    const MachineOperand *Imm = TII.getNamedOperand(Inst, AMDGPU::OpName::simm16);
+    if (Opc == AMDGPU::WAIT_ASYNCMARK) {
+      Wait = ScoreBrackets.determineAsyncWait(Inst.getOperand(0).getImm());
+    } else if (!Imm || !Imm->isImm()) {
+      return Modified;
+    } else if (Opc == AMDGPU::S_WAITCNT) {
+      Wait = AMDGPU::decodeWaitcnt(IV, Imm->getImm());
+    } else if (Opc == AMDGPU::S_WAIT_LOADCNT_DSCNT) {
+      Wait = AMDGPU::decodeLoadcntDscnt(IV, Imm->getImm());
+    } else if (Opc == AMDGPU::S_WAIT_STORECNT_DSCNT) {
+      Wait = AMDGPU::decodeStorecntDscnt(IV, Imm->getImm());
+    } else if (std::optional<AMDGPU::InstCounterType> CT =
+                   AMDGPU::counterTypeForInstr(Opc)) {
+      Wait.set(*CT, Imm->getImm());
+    }
+    ScoreBrackets.applyWaitcnt(Wait);
+    return Modified;
+  }
+  if (Inst.getOpcode() == AMDGPU::ASYNCMARK) {
+    ScoreBrackets.recordAsyncMark(Inst);
+    return Modified;
+  }
+  if (TII.isSMRD(Inst))
+    for (const MachineMemOperand *Memop : Inst.memoperands())
+      if (!Memop->isInvariant())
+        SLoadAddresses.insert(std::pair(Memop->getValue(), Inst.getParent()));
+  updateEventWaitcntAfter(Inst, &ScoreBrackets);
+  return Modified;
+}
+
 bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
                                             MachineBasicBlock &Block,
                                             WaitcntBrackets &ScoreBrackets) {
   bool Modified = false;
+  // Inside an exact region nothing is inserted, merged or removed; the
+  // brackets still follow the region's memory operations and the author's
+  // waits, so the state after the region is right.
+  bool InRegion = !Regions.empty() && Regions.isInRegionAtEntry(Block);
 
   LLVM_DEBUG({
     dbgs() << "*** Begin Block: ";
@@ -3098,6 +3182,26 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
                                          E = Block.instr_end();
        Iter != E; ++Iter) {
     MachineInstr &Inst = *Iter;
+    if (AMDGPU::isExactRegionBegin(Inst)) {
+      // Entry policy: wait (outside the region) for the counters the marker
+      // asks to flush; the others are inherited by the author's waits.
+      if (!InRegion)
+        Modified |= generateWaitcnt(getExactRegionEntryWait(Inst, ScoreBrackets),
+                                    Iter, Block, ScoreBrackets,
+                                    OldWaitcntInstr);
+      OldWaitcntInstr = nullptr;
+      InRegion = true;
+      continue;
+    }
+    if (AMDGPU::isExactRegionEnd(Inst)) {
+      OldWaitcntInstr = nullptr;
+      InRegion = false;
+      continue;
+    }
+    if (InRegion) {
+      Modified |= trackExactRegionInst(Inst, ScoreBrackets);
+      continue;
+    }
     if (isNonWaitcntMetaInst(Inst))
       continue;
     // Track pre-existing waitcnts that were added in earlier iterations or by
@@ -3154,6 +3258,10 @@ bool SIInsertWaitcnts::insertWaitcntInBlock(MachineFunction &MF,
 
     ScoreBrackets.verify();
   }
+
+  // A block ending inside a region gets nothing at its end either.
+  if (InRegion)
+    return Modified;
 
   // Flush counters at the end of the block if needed (for preheaders with no
   // terminator).
@@ -3494,6 +3602,8 @@ bool SIInsertWaitcnts::run() {
 
   const SIMachineFunctionInfo *MFI = MF.getInfo<SIMachineFunctionInfo>();
 
+  Regions.compute(MF, /*Diagnose=*/true);
+
   AMDGPU::IsaVersion IV = AMDGPU::getIsaVersion(ST.getCPU());
 
   // Initialize hardware limits first, as they're needed by the generators.
@@ -3605,7 +3715,7 @@ bool SIInsertWaitcnts::run() {
         }
       }
 
-      if (ST.hasWaitXcnt() && ST.isXNACKEnabled())
+      if (ST.hasWaitXcnt() && ST.isXNACKEnabled() && !Regions.touches(*MBB))
         Modified |= removeRedundantSoftXcnts(*MBB);
       Modified |= insertWaitcntInBlock(MF, *MBB, *Brackets);
       BI.Dirty = false;
