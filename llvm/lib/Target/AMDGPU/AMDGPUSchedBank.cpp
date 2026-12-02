@@ -40,6 +40,7 @@
 #include "GCNSubtarget.h"
 #include "SIInstrInfo.h"
 #include "SIRegisterInfo.h"
+#include "Utils/AMDGPUBaseInfo.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -247,12 +248,54 @@ static void assignAnyAGPRIndices(MachineFunction &MF, const SIInstrInfo &TII,
   }
 }
 
+/// In "amdgpu-exact-asm" functions every instruction must appear where the
+/// source puts it. A constant pinned to several registers is selected as one
+/// move-immediate feeding all the pins; RA then rematerializes it at whichever
+/// copy it likes (not necessarily in source order). Give each strict
+/// exact-register pin its own copy of a move-immediate source, right before
+/// the pin, so the constant is materialized there.
+static bool materializeConstantsAtPins(MachineFunction &MF,
+                                       const SIInstrInfo &TII) {
+  if (!AMDGPU::isExactAsmFunction(MF.getFunction()))
+    return false;
+  MachineRegisterInfo &MRI = MF.getRegInfo();
+  SmallPtrSet<MachineInstr *, 8> Sources;
+  bool Changed = false;
+  for (MachineBasicBlock &MBB : MF) {
+    for (MachineInstr &MI : MBB) {
+      ScheduleHintKind Kind = getScheduleHintKind(MI.getOpcode());
+      if (Kind != SHK_VGPR && Kind != SHK_SGPR)
+        continue;
+      if (MI.getOperand(3).getImm() == 0 ||
+          (unsigned)MI.getOperand(2).getImm() == ~0u ||
+          MI.getOperand(1).getSubReg())
+        continue;
+      Register Src = MI.getOperand(1).getReg();
+      MachineInstr *Def = Src.isVirtual() ? MRI.getUniqueVRegDef(Src) : nullptr;
+      if (!Def || !Def->isMoveImmediate() || !TII.isReMaterializable(*Def) ||
+          Def->getNumExplicitDefs() != 1)
+        continue;
+      Register New = MRI.createVirtualRegister(MRI.getRegClass(Src));
+      MachineInstr *Copy = MF.CloneMachineInstr(Def);
+      Copy->getOperand(0).setReg(New);
+      MBB.insert(MI.getIterator(), Copy);
+      MI.getOperand(1).setReg(New);
+      Sources.insert(Def);
+      Changed = true;
+    }
+  }
+  for (MachineInstr *Def : Sources)
+    if (MRI.use_nodbg_empty(Def->getOperand(0).getReg()))
+      Def->eraseFromParent();
+  return Changed;
+}
+
 // Shared implementation used by both the legacy and new-PM passes.
 static bool runScheduleBank(MachineFunction &MF) {
   const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
   MachineRegisterInfo &MRI = MF.getRegInfo();
   const SIInstrInfo *TII = ST.getInstrInfo();
-  bool Changed = false;
+  bool Changed = materializeConstantsAtPins(MF, *TII);
 
   assignAnyAGPRIndices(MF, *TII, *ST.getRegisterInfo());
 
@@ -260,11 +303,32 @@ static bool runScheduleBank(MachineFunction &MF) {
   // Values that should share a register with a regnum -1 pin.
   SmallVector<std::pair<Register, Register>, 16> Partners;
 
+  // In "amdgpu-exact-asm" functions a strict pin whose source is itself
+  // strictly pinned to another register is a copy the author asked for
+  // (the value is wanted in both registers). Keep it untied and leave the
+  // source's hint alone, so RA keeps both pins and expandPostRAPseudo emits
+  // the copy exactly at the pin.
+  const bool ExactAsm = AMDGPU::isExactAsmFunction(MF.getFunction());
+  auto IsCopyPin = [&](const MachineInstr &MI, ScheduleHintKind Kind) {
+    if (!ExactAsm || Kind == SHK_Bank || MI.getOperand(3).getImm() == 0)
+      return false;
+    Register Src = MI.getOperand(1).getReg();
+    const MachineInstr *Def =
+        Src.isVirtual() ? MRI.getUniqueVRegDef(Src) : nullptr;
+    if (!Def || getScheduleHintKind(Def->getOpcode()) != Kind ||
+        Def->getOperand(3).getImm() == 0)
+      return false;
+    unsigned SrcNum = Def->getOperand(2).getImm();
+    unsigned DstNum = MI.getOperand(2).getImm();
+    return SrcNum != ~0u && DstNum != ~0u && SrcNum != DstNum;
+  };
+
   for (MachineBasicBlock &MBB : MF) {
     for (MachineInstr &MI : MBB) {
       ScheduleHintKind Kind = getScheduleHintKind(MI.getOpcode());
       if (Kind == SHK_None)
         continue;
+      const bool CopyPin = IsCopyPin(MI, Kind);
 
       Register DstReg = MI.getOperand(0).getReg();
       const MachineOperand &SrcMO = MI.getOperand(1);
@@ -353,7 +417,7 @@ static bool runScheduleBank(MachineFunction &MF) {
           (IsStrict ||
            MRI.getRegAllocationHint(DstReg).first != StrictVariant))
         MRI.setRegAllocationHint(DstReg, HintKind, HintValue);
-      if (!NoHint && SrcReg.isVirtual() &&
+      if (!NoHint && !CopyPin && SrcReg.isVirtual() &&
           (IsStrict ||
            MRI.getRegAllocationHint(SrcReg).first != StrictVariant))
         MRI.setRegAllocationHint(SrcReg, HintKind, HintValue);
@@ -384,8 +448,9 @@ static bool runScheduleBank(MachineFunction &MF) {
       // AGPR it also keeps the AGPR operand constraint. With src tied to dst
       // the allocator uses one register, so expandPostRAPseudo emits no copy.
       if (Kind != SHK_Bank && Strict) {
-        if (StrictPinTieSrcDst && DstReg.isVirtual() && SrcReg.isVirtual() &&
-            !MI.getOperand(0).getSubReg() && !SrcMO.getSubReg())
+        if (StrictPinTieSrcDst && !CopyPin && DstReg.isVirtual() &&
+            SrcReg.isVirtual() && !MI.getOperand(0).getSubReg() &&
+            !SrcMO.getSubReg())
           MI.tieOperands(/*DefIdx=*/0, /*UseIdx=*/1);
         Changed = true;
         continue;
