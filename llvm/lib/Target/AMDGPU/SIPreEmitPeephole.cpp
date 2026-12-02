@@ -846,6 +846,8 @@ llvm::SIPreEmitPeepholePass::run(MachineFunction &MF,
 }
 
 bool SIPreEmitPeephole::run(MachineFunction &MF, MachineLoopInfo *LoopInfo) {
+  if (AMDGPU::isExactAsmFunction(MF.getFunction()))
+    return false;
   const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
   TII = ST.getInstrInfo();
   TRI = &TII->getRegisterInfo();

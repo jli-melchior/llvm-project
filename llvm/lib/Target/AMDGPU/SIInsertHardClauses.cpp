@@ -208,7 +208,7 @@ public:
 
   bool run(MachineFunction &MF) {
     ST = &MF.getSubtarget<GCNSubtarget>();
-    if (!ST->hasHardClauses())
+    if (!ST->hasHardClauses() || AMDGPU::isExactAsmFunction(MF.getFunction()))
       return false;
 
     unsigned MaxClauseLength = MF.getFunction().getFnAttributeAsParsedInteger(

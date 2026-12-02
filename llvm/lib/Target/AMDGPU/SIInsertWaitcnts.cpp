@@ -3476,6 +3476,22 @@ SIInsertWaitcntsPass::run(MachineFunction &MF,
 }
 
 bool SIInsertWaitcnts::run() {
+  if (AMDGPU::isExactAsmFunction(MF.getFunction())) {
+    // Insert nothing: no waits, no entry sequence, no VGPR dealloc. Soft waits
+    // (from SIMemoryLegalizer) are pseudos with no encoding, so emit them
+    // as their hard form without merging or relaxing them.
+    bool Changed = false;
+    for (MachineBasicBlock &MBB : MF)
+      for (MachineInstr &MI : MBB) {
+        unsigned Opc = SIInstrInfo::getNonSoftWaitcntOpcode(MI.getOpcode());
+        if (Opc != MI.getOpcode()) {
+          MI.setDesc(TII.get(Opc));
+          Changed = true;
+        }
+      }
+    return Changed;
+  }
+
   const SIMachineFunctionInfo *MFI = MF.getInfo<SIMachineFunctionInfo>();
 
   AMDGPU::IsaVersion IV = AMDGPU::getIsaVersion(ST.getCPU());

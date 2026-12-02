@@ -986,6 +986,13 @@ bool isReadOnlySegment(const GlobalValue *GV);
 /// target triple \p TT, false otherwise.
 bool shouldEmitConstantsToTextSection(const Triple &TT);
 
+/// \returns True if \p F has "amdgpu-exact-asm"="true". For such a function
+/// the backend emits the instruction stream as written: it does not insert
+/// waits, hazard nops, s_delay_alu, s_clause, s_set_vgpr_msb, the entry
+/// prologue or the VGPR dealloc message, and does not reorder or fuse
+/// instructions after instruction selection.
+bool isExactAsmFunction(const Function &F);
+
 /// Returns a valid charcode or 0 in the first entry if this is a valid physical
 /// register name. Followed by the start register number, and the register
 /// width. Does not validate the number of registers exists in the class. Unlike

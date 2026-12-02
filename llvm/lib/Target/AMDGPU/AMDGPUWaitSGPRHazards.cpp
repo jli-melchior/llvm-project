@@ -552,7 +552,8 @@ public:
 
   bool run(MachineFunction &MF) {
     ST = &MF.getSubtarget<GCNSubtarget>();
-    if (!ST->hasVALUReadSGPRHazard() && !ST->hasVALUMaskWriteHazard())
+    if ((!ST->hasVALUReadSGPRHazard() && !ST->hasVALUMaskWriteHazard()) ||
+        AMDGPU::isExactAsmFunction(MF.getFunction()))
       return false;
 
     // Parse settings
