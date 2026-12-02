@@ -50,6 +50,7 @@
 ; O0-NEXT: SI Lower WWM Copies
 ; O0-NEXT: AMDGPU Reserve WWM Registers
 ; O0-NEXT: Fast Register Allocator
+; O0-NEXT: AMDGPU exact region check
 ; O0-NEXT: SI Fix VGPR copies
 
 

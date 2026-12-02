@@ -379,6 +379,26 @@ def int_amdgcn_sched_barrier : ClangBuiltin<"__builtin_amdgcn_sched_barrier">,
   Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects, IntrConvergent,
                                 IntrWillReturn, IntrNoCallback, IntrNoFree]>;
 
+// Exact region markers. Everything executed between llvm.amdgcn.exact.region.begin
+// and llvm.amdgcn.exact.region.end (which may span several blocks, e.g. a whole
+// loop with its back-edge; place begin in the preheader and end in every exit
+// block) is emitted as written: the backend inserts no waits, hazard nops,
+// s_delay_alu, s_clause or s_set_vgpr_msb inside, does not fuse (VOPD) or
+// reorder the instructions, does not move code into or out of the region, and
+// diagnoses strict register pins it cannot honour. The VGPR MSB mode is 0 at
+// region entry and owned by the author inside.
+//
+// begin's immediate selects the entry policy:
+//   0: conservative - before the region wait for every outstanding counter and
+//      resolve hazards against code before the region.
+//   1: trust the author - insert nothing at the region entry.
+def int_amdgcn_exact_region_begin :
+  Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects,
+                                IntrConvergent, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
+def int_amdgcn_exact_region_end :
+  Intrinsic<[], [], [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn,
+                     IntrNoCallback, IntrNoFree]>;
+
 // The first parameter is a mask that determines the types of instructions that
 // you would like to synchronize around and add to a scheduling group. The
 // values of the mask are defined above for sched_barrier. These instructions

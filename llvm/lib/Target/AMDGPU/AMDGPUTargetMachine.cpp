@@ -23,6 +23,7 @@
 #include "AMDGPUCoExecSchedStrategy.h"
 #include "AMDGPUCtorDtorLowering.h"
 #include "AMDGPUExportClustering.h"
+#include "AMDGPUExactRegion.h"
 #include "AMDGPUExportKernelRuntimeHandles.h"
 #include "AMDGPUHazardLatency.h"
 #include "AMDGPUIGroupLP.h"
@@ -697,6 +698,8 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeAMDGPUTarget() {
   initializeAMDGPUDAGToDAGISelLegacyPass(*PR);
   initializeAMDGPUPrepareAGPRAllocLegacyPass(*PR);
   initializeAMDGPUSchedBankPass(*PR);
+  initializeAMDGPUExactRegionPreparePass(*PR);
+  initializeAMDGPUExactRegionCheckPass(*PR);
   initializeGCNDPPCombineLegacyPass(*PR);
   initializeSILowerI1CopiesLegacyPass(*PR);
   initializeAMDGPUGlobalISelDivergenceLoweringLegacyPass(*PR);
@@ -1437,6 +1440,7 @@ Error GCNTargetMachine::buildCodeGenPipeline(
 
 ScheduleDAGInstrs *
 GCNTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
+  C->MF->getInfo<SIMachineFunctionInfo>()->invalidateExactRegions();
   // Keep instruction order: a scheduler that builds no DAG and moves nothing.
   if (AMDGPU::isExactAsmFunction(C->MF->getFunction()))
     return createGCNNoopPostMachineScheduler(C);
@@ -1472,6 +1476,7 @@ GCNTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
 
 ScheduleDAGInstrs *
 GCNTargetMachine::createPostMachineScheduler(MachineSchedContext *C) const {
+  C->MF->getInfo<SIMachineFunctionInfo>()->invalidateExactRegions();
   if (useNoopPostScheduler(C->MF->getFunction()) ||
       AMDGPU::isExactAsmFunction(C->MF->getFunction()))
     return createGCNNoopPostMachineScheduler(C);
@@ -1603,7 +1608,10 @@ public:
   bool runOnModule(Module &M) override {
     bool Changed = false;
     for (Function &F : M) {
-      if (F.isDeclaration() || !AMDGPU::isExactAsmFunction(F) ||
+      // A function with exact regions keeps its layout too: no pass may move
+      // code into or out of a region block.
+      if (F.isDeclaration() ||
+          (!AMDGPU::isExactAsmFunction(F) && !AMDGPU::hasExactRegions(F)) ||
           keepsCodeLayout(F))
         continue;
       F.addFnAttr(KeepCodeLayoutAttr);
@@ -1944,6 +1952,8 @@ void GCNPassConfig::addOptimizedRegAlloc() {
   if (TM->getOptLevel() > CodeGenOptLevel::Less)
     insertPass(EndOfPreRA, &SIFormMemoryClausesID);
 
+  insertPass(EndOfPreRA, &AMDGPUExactRegionPrepareID);
+
   TargetPassConfig::addOptimizedRegAlloc();
 }
 
@@ -2077,6 +2087,7 @@ bool GCNPassConfig::addRegAssignAndRewriteOptimized() {
 }
 
 void GCNPassConfig::addPostRegAlloc() {
+  addPass(&AMDGPUExactRegionCheckID);
   addPass(&SIFixVGPRCopiesID);
   if (getOptLevel() > CodeGenOptLevel::None)
     addPass(&SIOptimizeExecMaskingLegacyID);

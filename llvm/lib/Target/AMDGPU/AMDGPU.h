@@ -225,6 +225,11 @@ extern char &AMDGPUPrepareAGPRAllocLegacyID;
 void initializeAMDGPUSchedBankPass(PassRegistry &);
 extern char &AMDGPUSchedBankID;
 
+void initializeAMDGPUExactRegionPreparePass(PassRegistry &);
+extern char &AMDGPUExactRegionPrepareID;
+void initializeAMDGPUExactRegionCheckPass(PassRegistry &);
+extern char &AMDGPUExactRegionCheckID;
+
 void initializeAMDGPUReserveWWMRegsLegacyPass(PassRegistry &);
 extern char &AMDGPUReserveWWMRegsLegacyID;
 

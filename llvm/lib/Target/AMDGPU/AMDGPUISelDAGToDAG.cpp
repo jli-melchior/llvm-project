@@ -13,6 +13,7 @@
 
 #include "AMDGPUISelDAGToDAG.h"
 #include "AMDGPU.h"
+#include "AMDGPUExactRegion.h"
 #include "AMDGPUInstrInfo.h"
 #include "AMDGPUSubtarget.h"
 #include "MCTargetDesc/R600MCTargetDesc.h"
@@ -959,7 +960,18 @@ bool AMDGPUDAGToDAGISel::isSDWAOperand(const SDNode *N) const {
 // scheduler keeps that order (and the order strict register pins rely on),
 // whatever -pre-RA-sched says.
 ScheduleDAGSDNodes *AMDGPUDAGToDAGISel::createRequiredScheduler() {
-  if (AMDGPU::isExactAsmFunction(MF->getFunction()))
+  const Function &F = MF->getFunction();
+  if (AMDGPU::isExactAsmFunction(F))
+    return createSourceListDAGScheduler(this, OptLevel);
+  // Blocks in (or holding the markers of) an exact region keep source order
+  // too, so nothing crosses a marker and the region keeps the IR order.
+  if (ExactRegionFn != &F) {
+    ExactRegionFn = &F;
+    ExactRegionBlocks.clear();
+    AMDGPU::collectExactRegionBlocks(F, ExactRegionBlocks);
+  }
+  const BasicBlock *BB = FuncInfo->MBB->getBasicBlock();
+  if (BB && ExactRegionBlocks.contains(BB))
     return createSourceListDAGScheduler(this, OptLevel);
   return nullptr;
 }

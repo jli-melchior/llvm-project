@@ -14,6 +14,7 @@
 #define LLVM_LIB_TARGET_AMDGPU_SIMACHINEFUNCTIONINFO_H
 
 #include "AMDGPUArgumentUsageInfo.h"
+#include "AMDGPUExactRegion.h"
 #include "AMDGPUMachineFunctionInfo.h"
 #include "AMDGPUTargetMachine.h"
 #include "GCNSubtarget.h"
@@ -658,6 +659,26 @@ public:
   bool hasMaskForVGPRBlockOps(Register RegisterBlock) const {
     return MaskForVGPRBlockOps.inBounds(RegisterBlock);
   }
+
+  // Exact-region membership used by SIInstrInfo::isSchedulingBoundary. Built
+  // on first use; dropped whenever a scheduler is created for the function.
+  // Shared so that the defaulted copy constructor keeps working (a copy for a
+  // cloned function must not use it; clone() resets it).
+  mutable std::shared_ptr<AMDGPU::ExactRegionInfo> ExactRegions;
+
+public:
+  const AMDGPU::ExactRegionInfo &
+  getExactRegions(const MachineFunction &MF) const {
+    if (!ExactRegions)
+      ExactRegions = std::make_shared<AMDGPU::ExactRegionInfo>(MF);
+    return *ExactRegions;
+  }
+  void invalidateExactRegions() const { ExactRegions.reset(); }
+
+  /// The instructions inside exact regions just before register allocation;
+  /// anything found there after allocation that is not in this set (a copy,
+  /// spill, reload or rematerialized def) was put there by the compiler.
+  std::shared_ptr<DenseSet<const MachineInstr *>> ExactRegionPreRAInstrs;
 
 public:
   SIMachineFunctionInfo(const SIMachineFunctionInfo &MFI) = default;

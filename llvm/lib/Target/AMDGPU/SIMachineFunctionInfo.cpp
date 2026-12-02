@@ -191,7 +191,9 @@ MachineFunctionInfo *SIMachineFunctionInfo::clone(
     BumpPtrAllocator &Allocator, MachineFunction &DestMF,
     const DenseMap<MachineBasicBlock *, MachineBasicBlock *> &Src2DstMBB)
     const {
-  return DestMF.cloneInfo<SIMachineFunctionInfo>(*this);
+  auto *New = DestMF.cloneInfo<SIMachineFunctionInfo>(*this);
+  New->invalidateExactRegions();
+  return New;
 }
 
 void SIMachineFunctionInfo::limitOccupancy(const MachineFunction &MF) {

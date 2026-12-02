@@ -41,6 +41,7 @@
 #include "SIInstrInfo.h"
 #include "SIRegisterInfo.h"
 #include "Utils/AMDGPUBaseInfo.h"
+#include "AMDGPUExactRegion.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -255,8 +256,11 @@ static void assignAnyAGPRIndices(MachineFunction &MF, const SIInstrInfo &TII,
 /// exact-register pin its own copy of a move-immediate source, right before
 /// the pin, so the constant is materialized there.
 static bool materializeConstantsAtPins(MachineFunction &MF,
-                                       const SIInstrInfo &TII) {
-  if (!AMDGPU::isExactAsmFunction(MF.getFunction()))
+                                       const SIInstrInfo &TII,
+                                       const AMDGPU::ExactRegionInfo &Regions) {
+  // The whole function, or only the pins inside exact regions.
+  const bool ExactAsm = AMDGPU::isExactAsmFunction(MF.getFunction());
+  if (!ExactAsm && Regions.empty())
     return false;
   MachineRegisterInfo &MRI = MF.getRegInfo();
   SmallPtrSet<MachineInstr *, 8> Sources;
@@ -265,6 +269,8 @@ static bool materializeConstantsAtPins(MachineFunction &MF,
     for (MachineInstr &MI : MBB) {
       ScheduleHintKind Kind = getScheduleHintKind(MI.getOpcode());
       if (Kind != SHK_VGPR && Kind != SHK_SGPR)
+        continue;
+      if (!ExactAsm && !Regions.contains(MI))
         continue;
       if (MI.getOperand(3).getImm() == 0 ||
           (unsigned)MI.getOperand(2).getImm() == ~0u ||
@@ -295,7 +301,8 @@ static bool runScheduleBank(MachineFunction &MF) {
   const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
   MachineRegisterInfo &MRI = MF.getRegInfo();
   const SIInstrInfo *TII = ST.getInstrInfo();
-  bool Changed = materializeConstantsAtPins(MF, *TII);
+  const AMDGPU::ExactRegionInfo Regions(MF);
+  bool Changed = materializeConstantsAtPins(MF, *TII, Regions);
 
   assignAnyAGPRIndices(MF, *TII, *ST.getRegisterInfo());
 
@@ -310,7 +317,8 @@ static bool runScheduleBank(MachineFunction &MF) {
   // the copy exactly at the pin.
   const bool ExactAsm = AMDGPU::isExactAsmFunction(MF.getFunction());
   auto IsCopyPin = [&](const MachineInstr &MI, ScheduleHintKind Kind) {
-    if (!ExactAsm || Kind == SHK_Bank || MI.getOperand(3).getImm() == 0)
+    if ((!ExactAsm && !Regions.contains(MI)) || Kind == SHK_Bank ||
+        MI.getOperand(3).getImm() == 0)
       return false;
     Register Src = MI.getOperand(1).getReg();
     const MachineInstr *Def =
