@@ -1483,6 +1483,11 @@ bool PreRARematStage::initGCNSchedStage() {
   if (!GCNSchedStage::initGCNSchedStage() || DAG.Regions.size() <= 1)
     return false;
 
+  // Rematerialization moves defs between blocks and regions; an exact region
+  // must contain exactly what the author wrote.
+  if (!MF.getInfo<SIMachineFunctionInfo>()->getExactRegions(MF).empty())
+    return false;
+
 #ifndef NDEBUG
   auto PrintTargetRegions = [&]() -> void {
     if (TargetRegions.none()) {

@@ -70,6 +70,13 @@ public:
   bool widenRegionLoad16(SDNode *N) const;
   void PreprocessISelDAG() override;
   ScheduleDAGSDNodes *createRequiredScheduler() override;
+
+private:
+  // Blocks of ExactRegionFn that are in or touch an exact region.
+  const Function *ExactRegionFn = nullptr;
+  SmallPtrSet<const BasicBlock *, 8> ExactRegionBlocks;
+
+public:
   void Select(SDNode *N) override;
   void PostprocessISelDAG() override;
 

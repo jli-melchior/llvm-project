@@ -93,6 +93,7 @@
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
@@ -7212,7 +7213,9 @@ static bool ReduceLoopStrength(Loop *L, IVUsers &IU, ScalarEvolution &SE,
 }
 
 bool LoopStrengthReduce::runOnLoop(Loop *L, LPPassManager & /*LPM*/) {
-  if (skipLoop(L))
+  // "keep-code-layout": LSR rewrites the loop's induction arithmetic and
+  // hoists new code into the preheader.
+  if (skipLoop(L) || keepsCodeLayout(*L->getHeader()->getParent()))
     return false;
 
   auto &IU = getAnalysis<IVUsersWrapperPass>().getIU();
@@ -7236,6 +7239,8 @@ bool LoopStrengthReduce::runOnLoop(Loop *L, LPPassManager & /*LPM*/) {
 PreservedAnalyses LoopStrengthReducePass::run(Loop &L, LoopAnalysisManager &AM,
                                               LoopStandardAnalysisResults &AR,
                                               LPMUpdater &) {
+  if (keepsCodeLayout(*L.getHeader()->getParent()))
+    return PreservedAnalyses::all();
   if (!ReduceLoopStrength(&L, AM.getResult<IVUsersAnalysis>(L, AR), AR.SE,
                           AR.DT, AR.LI, AR.TTI, AR.AC, AR.TLI, AR.MSSA,
                           /*PreserveLCSSA=*/true))

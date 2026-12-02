@@ -388,6 +388,19 @@ void AMDGPUAsmPrinter::emitInstruction(const MachineInstr *MI) {
       return;
     }
 
+    if (MI->getOpcode() == AMDGPU::EXACT_REGION_BEGIN) {
+      if (isVerbose())
+        OutStreamer->emitRawComment(" exact region begin (flags " +
+                                    Twine(MI->getOperand(0).getImm()) + ")");
+      return;
+    }
+
+    if (MI->getOpcode() == AMDGPU::EXACT_REGION_END) {
+      if (isVerbose())
+        OutStreamer->emitRawComment(" exact region end");
+      return;
+    }
+
     if (MI->getOpcode() == AMDGPU::SCHED_BARRIER) {
       if (isVerbose()) {
         std::string HexString;

@@ -2698,9 +2698,14 @@ bool SIInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
     bool Strict = MI.getOperand(3).getImm() != 0;
     if (Strict && RegNum >= 0 && RI.getHWRegIndex(Dst) != RegNum) {
       const Function &F = MBB.getParent()->getFunction();
-      StrictPinDiagKind Kind = AMDGPU::isExactAsmFunction(F)
-                                   ? StrictPinDiagKind::Error
-                                   : StrictPinDiag.getValue();
+      const MachineFunction &PinMF = *MBB.getParent();
+      StrictPinDiagKind Kind =
+          AMDGPU::isExactAsmFunction(F) ||
+                  PinMF.getInfo<SIMachineFunctionInfo>()
+                      ->getExactRegions(PinMF)
+                      .isInRegion(MI)
+              ? StrictPinDiagKind::Error
+              : StrictPinDiag.getValue();
       if (Kind != StrictPinDiagKind::None) {
         std::string Msg;
         raw_string_ostream OS(Msg);
@@ -4774,6 +4779,15 @@ bool SIInstrInfo::isSchedulingBoundary(const MachineInstr &MI,
     return true;
 
   if (MI.getOpcode() == AMDGPU::SCHED_BARRIER && MI.getOperand(0).getImm() == 0)
+    return true;
+
+  // Nothing moves across an exact region marker, and nothing inside a region
+  // moves at all: every instruction there is its own boundary.
+  if (AMDGPU::isExactRegionMarker(MI))
+    return true;
+  const AMDGPU::ExactRegionInfo &Regions =
+      MF.getInfo<SIMachineFunctionInfo>()->getExactRegions(MF);
+  if (!Regions.empty() && Regions.isInRegion(MI))
     return true;
 
   // Target-independent instructions do not have an implicit-use of EXEC, even

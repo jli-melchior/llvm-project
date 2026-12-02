@@ -619,6 +619,35 @@ def SCHED_BARRIER : SPseudoInstSI<(outs), (ins i32imm:$mask),
   let isMeta = 1;
 }
 
+// Exact region markers (see int_amdgcn_exact_region_begin). They emit nothing,
+// are scheduling boundaries, and are what the late passes look for to find
+// the instructions they must leave alone.
+def EXACT_REGION_BEGIN : SPseudoInstSI<(outs), (ins i32imm:$flags),
+  [(int_amdgcn_exact_region_begin (i32 timm:$flags))]> {
+  let SchedRW = [];
+  let hasNoSchedulingInfo = 1;
+  let hasSideEffects = 1;
+  let mayLoad = 0;
+  let mayStore = 0;
+  let isConvergent = 1;
+  let FixedSize = 1;
+  let Size = 0;
+  let isMeta = 1;
+}
+
+def EXACT_REGION_END : SPseudoInstSI<(outs), (ins),
+  [(int_amdgcn_exact_region_end)]> {
+  let SchedRW = [];
+  let hasNoSchedulingInfo = 1;
+  let hasSideEffects = 1;
+  let mayLoad = 0;
+  let mayStore = 0;
+  let isConvergent = 1;
+  let FixedSize = 1;
+  let Size = 0;
+  let isMeta = 1;
+}
+
 def SCHED_GROUP_BARRIER : SPseudoInstSI<
   (outs),
   (ins i32imm:$mask, i32imm:$size, i32imm:$syncid),
