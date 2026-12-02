@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SIRegisterInfo.h"
+#include "AMDGPUExactRegion.h"
 #include "AMDGPU.h"
 #include "AMDGPURegisterBankInfo.h"
 #include "GCNSubtarget.h"
@@ -692,6 +693,16 @@ BitVector SIRegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // which is detected after the function is lowered. If we aren't really going
   // to need SP, don't bother reserving it.
   MCRegister StackPtrReg = MFI->getStackPtrOffsetReg();
+  // An entry function without calls never references its SP (its frame is
+  // addressed from 0). Functions with exact regions / "amdgpu-exact-asm" pin
+  // registers by number (e.g. a TDM descriptor in s[28:35]), so leave the SP
+  // allocatable for them unless there are calls.
+  const Function &F = MF.getFunction();
+  if (StackPtrReg && MFI->isBottomOfStack() &&
+      !MF.getFrameInfo().hasCalls() && !MF.getFrameInfo().hasTailCall() &&
+      !MF.getFrameInfo().hasVarSizedObjects() &&
+      (AMDGPU::isExactAsmFunction(F) || AMDGPU::hasExactRegions(F)))
+    StackPtrReg = MCRegister();
   if (StackPtrReg) {
     reserveRegisterTuples(Reserved, StackPtrReg);
     assert(!isSubRegister(ScratchRSrcReg, StackPtrReg));
