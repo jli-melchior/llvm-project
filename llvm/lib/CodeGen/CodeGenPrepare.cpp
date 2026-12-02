@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/CodeGen/CodeGenPrepare.h"
 #include "CodeGenOptions.h"
 #include "llvm/ADT/APInt.h"
@@ -470,6 +471,15 @@ bool CodeGenPrepare::_run(Function &F) {
       (void)F.setSectionPrefix("unknown");
   }
 
+  // "keep-code-layout": only drop blocks that hold nothing but PHIs and an
+  // unconditional branch (that moves no instruction); everything else here
+  // can split, merge or reorder blocks or move code between them.
+  if (keepsCodeLayout(F)) {
+    bool ResetLI = false;
+    EverMadeChange |= eliminateMostlyEmptyBlocks(F, ResetLI);
+    return EverMadeChange;
+  }
+
   /// This optimization identifies DIV instructions that can be
   /// profitably bypassed and carried out with a shorter, faster divide.
   if (!OptSize && !PSI->hasHugeWorkingSetSize() && TLI->isSlowDivBypassed()) {
@@ -824,6 +834,11 @@ bool CodeGenPrepare::eliminateMostlyEmptyBlocks(Function &F, bool &ResetLI) {
     BasicBlock *DestBB = findDestBlockOfMergeableEmptyBlock(BB);
     if (!DestBB ||
         !isMergingEmptyBlockProfitable(BB, DestBB, Preheaders.count(BB)))
+      continue;
+    // With a single predecessor DestBB would be merged into BB, i.e. moved to
+    // BB's place in the layout.
+    if (keepsCodeLayout(F) && DestBB->getSinglePredecessor() == BB &&
+        BB->getNextNode() != DestBB)
       continue;
 
     ResetLI |= eliminateMostlyEmptyBlock(BB);

@@ -127,6 +127,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/Transforms/Utils/FixIrreducible.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Analysis/CycleAnalysis.h"
@@ -426,6 +427,8 @@ static bool FixIrreducibleImpl(Function &F, CycleInfo &CI, DominatorTree &DT,
                                LoopInfo *LI) {
   LLVM_DEBUG(dbgs() << "===== Fix irreducible control-flow in function: "
                     << F.getName() << "\n");
+  if (keepsCodeLayout(F))
+    return false;
 
   bool Changed = false;
   for (auto C : CI.cycles())

@@ -20,6 +20,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/Transforms/Utils/UnifyLoopExits.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
@@ -295,6 +296,8 @@ static bool runImpl(LoopInfo &LI, DominatorTree &DT) {
 bool UnifyLoopExitsLegacyPass::runOnFunction(Function &F) {
   LLVM_DEBUG(dbgs() << "===== Unifying loop exits in function " << F.getName()
                     << "\n");
+  if (keepsCodeLayout(F))
+    return false;
   auto &LI = getAnalysis<LoopInfoWrapperPass>().getLoopInfo();
   auto &DT = getAnalysis<DominatorTreeWrapperPass>().getDomTree();
 
@@ -307,6 +310,8 @@ PreservedAnalyses UnifyLoopExitsPass::run(Function &F,
                                           FunctionAnalysisManager &AM) {
   LLVM_DEBUG(dbgs() << "===== Unifying loop exits in function " << F.getName()
                     << "\n");
+  if (keepsCodeLayout(F))
+    return PreservedAnalyses::all();
   auto &LI = AM.getResult<LoopAnalysis>(F);
   auto &DT = AM.getResult<DominatorTreeAnalysis>(F);
 

@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/CodeGen/EarlyIfConversion.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
@@ -1469,7 +1470,7 @@ EarlyIfConverterPass::run(MachineFunction &MF,
 }
 
 bool EarlyIfConverterLegacy::runOnMachineFunction(MachineFunction &MF) {
-  if (skipFunction(MF.getFunction()))
+  if (skipFunction(MF.getFunction()) || keepsCodeLayout(MF.getFunction()))
     return false;
 
   MachineDominatorTree &MDT =
@@ -1593,7 +1594,7 @@ bool EarlyIfPredicator::tryConvertIf(MachineBasicBlock *MBB) {
 bool EarlyIfPredicator::runOnMachineFunction(MachineFunction &MF) {
   LLVM_DEBUG(dbgs() << "********** EARLY IF-PREDICATOR **********\n"
                     << "********** Function: " << MF.getName() << '\n');
-  if (skipFunction(MF.getFunction()))
+  if (skipFunction(MF.getFunction()) || keepsCodeLayout(MF.getFunction()))
     return false;
 
   const TargetSubtargetInfo &STI = MF.getSubtarget();

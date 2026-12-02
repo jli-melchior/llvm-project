@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/Transforms/Scalar/StructurizeCFG.h"
 #include "ScalarOptions.h"
 #include "llvm/ADT/DenseMap.h"
@@ -1390,6 +1391,8 @@ bool StructurizeCFG::run(Region *R, DominatorTree *DT,
   // Parent and child regions are not affected by this (current) restriction.
   // See `llvm/test/Transforms/StructurizeCFG/callbr.ll` for details.
   if (R->isTopLevelRegion() || isa<CallBrInst>(R->getEntry()->getTerminator()))
+    return false;
+  if (keepsCodeLayout(*R->getEntry()->getParent()))
     return false;
 
   this->DT = DT;

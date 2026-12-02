@@ -104,6 +104,7 @@
 #include "llvm/CodeGen/TwoAddressInstructionPass.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/PatternMatch.h"
@@ -1582,8 +1583,44 @@ void AMDGPUPassConfig::addStraightLineScalarOptimizationPasses() {
   addPass(createEarlyCSEPass());
 }
 
+namespace {
+/// "amdgpu-exact-asm" implies the generic "keep-code-layout" attribute, so the
+/// IR and machine passes that restructure the CFG, reorder blocks or move code
+/// between blocks leave the function as written.
+class AMDGPUExactAsmKeepLayout : public ModulePass {
+public:
+  static char ID;
+  AMDGPUExactAsmKeepLayout() : ModulePass(ID) {}
+
+  StringRef getPassName() const override {
+    return "AMDGPU exact-asm keep code layout";
+  }
+
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.setPreservesAll();
+  }
+
+  bool runOnModule(Module &M) override {
+    bool Changed = false;
+    for (Function &F : M) {
+      if (F.isDeclaration() || !AMDGPU::isExactAsmFunction(F) ||
+          keepsCodeLayout(F))
+        continue;
+      F.addFnAttr(KeepCodeLayoutAttr);
+      Changed = true;
+    }
+    return Changed;
+  }
+};
+} // end anonymous namespace
+
+char AMDGPUExactAsmKeepLayout::ID = 0;
+
 void AMDGPUPassConfig::addIRPasses() {
   const AMDGPUTargetMachine &TM = getAMDGPUTargetMachine();
+
+  if (TM.getTargetTriple().isAMDGCN())
+    addPass(new AMDGPUExactAsmKeepLayout());
 
   if (RemoveIncompatibleFunctions && TM.getTargetTriple().isAMDGCN())
     addPass(createAMDGPURemoveIncompatibleFunctionsPass(&TM));

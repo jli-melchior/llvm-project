@@ -10,6 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/ValueHandle.h"
@@ -83,6 +84,8 @@ FunctionPass *llvm::createFlattenCFGPass() {
 }
 
 bool FlattenCFGLegacyPass::runOnFunction(Function &F) {
+  if (keepsCodeLayout(F))
+    return false;
   AA = &getAnalysis<AAResultsWrapperPass>().getAAResults();
   bool EverChanged = false;
   // iterativelyFlattenCFG can make some blocks dead.

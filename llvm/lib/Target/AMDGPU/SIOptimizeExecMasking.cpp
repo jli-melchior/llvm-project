@@ -11,6 +11,7 @@
 #include "AMDGPULaneMaskUtils.h"
 #include "GCNSubtarget.h"
 #include "SIRegisterInfo.h"
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/LiveRegUnits.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
@@ -896,7 +897,7 @@ bool SIOptimizeExecMasking::optimizeOrSaveexecXorSequences() {
 }
 
 bool SIOptimizeExecMaskingLegacy::runOnMachineFunction(MachineFunction &MF) {
-  if (skipFunction(MF.getFunction()))
+  if (skipFunction(MF.getFunction()) || keepsCodeLayout(MF.getFunction()))
     return false;
 
   return SIOptimizeExecMasking(&MF).run();

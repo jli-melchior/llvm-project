@@ -36,6 +36,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/IR/KeepCodeLayout.h"
 #include "llvm/Transforms/Scalar/LICM.h"
 #include "ScalarOptions.h"
 #include "llvm/ADT/DenseMap.h"
@@ -213,7 +214,7 @@ struct LegacyLICMPass : public LoopPass {
   }
 
   bool runOnLoop(Loop *L, LPPassManager &LPM) override {
-    if (skipLoop(L))
+    if (skipLoop(L) || keepsCodeLayout(*L->getHeader()->getParent()))
       return false;
 
     LLVM_DEBUG(dbgs() << "Perform LICM on Loop with header at block "
