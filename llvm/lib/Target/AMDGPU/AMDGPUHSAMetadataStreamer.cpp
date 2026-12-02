@@ -552,8 +552,82 @@ MetadataStreamerMsgPackV4::getHSAKernelProps(const MachineFunction &MF,
   return Kern;
 }
 
+/// Deep-copy \p N (possibly from another document) into \p Doc.
+static msgpack::DocNode copyDocNode(msgpack::Document &Doc, msgpack::DocNode N) {
+  switch (N.getKind()) {
+  case msgpack::Type::Map: {
+    msgpack::MapDocNode M = Doc.getMapNode();
+    for (auto &KV : N.getMap())
+      M[copyDocNode(Doc, KV.first)] = copyDocNode(Doc, KV.second);
+    return M;
+  }
+  case msgpack::Type::Array: {
+    msgpack::ArrayDocNode A = Doc.getArrayNode();
+    for (auto &E : N.getArray())
+      A.push_back(copyDocNode(Doc, E));
+    return A;
+  }
+  case msgpack::Type::String:
+    return Doc.getNode(N.getString(), /*Copy=*/true);
+  case msgpack::Type::Int:
+    return Doc.getNode(N.getInt());
+  case msgpack::Type::UInt:
+    return Doc.getNode(N.getUInt());
+  case msgpack::Type::Boolean:
+    return Doc.getNode(N.getBool());
+  case msgpack::Type::Float:
+    return Doc.getNode(N.getFloat());
+  case msgpack::Type::Nil:
+    return Doc.getNode();
+  default:
+    reportFatalUsageError("unsupported node in amdgpu.hsa.metadata.override");
+  }
+}
+
+/// Merge the override document: top-level keys replace the generated ones,
+/// except "amdhsa.kernels", whose entries are matched to the generated kernels
+/// by ".name" and replace or add individual kernel keys.
+void MetadataStreamerMsgPackV4::applyMetadataOverride() {
+  if (MetadataOverride.empty())
+    return;
+  msgpack::Document Override;
+  if (!Override.fromYAML(MetadataOverride) || !Override.getRoot().isMap())
+    reportFatalUsageError("amdgpu.hsa.metadata.override is not a YAML map");
+  msgpack::MapDocNode Root = HSAMetadataDoc->getRoot().getMap(/*Convert=*/true);
+  for (auto &KV : Override.getRoot().getMap()) {
+    if (!KV.first.isString() || KV.first.getString() != "amdhsa.kernels") {
+      Root[copyDocNode(*HSAMetadataDoc, KV.first)] =
+          copyDocNode(*HSAMetadataDoc, KV.second);
+      continue;
+    }
+    if (!KV.second.isArray())
+      reportFatalUsageError("amdgpu.hsa.metadata.override: amdhsa.kernels "
+                            "must be an array");
+    for (auto &OK : KV.second.getArray()) {
+      if (!OK.isMap())
+        continue;
+      auto &OKMap = OK.getMap();
+      auto Name = OKMap.find(Override.getNode(".name"));
+      if (Name == OKMap.end() || !Name->second.isString())
+        reportFatalUsageError("amdgpu.hsa.metadata.override: kernel entry "
+                              "without .name");
+      for (auto &K : getRootMetadata("amdhsa.kernels").getArray(true)) {
+        auto &KMap = K.getMap();
+        auto KName = KMap.find(HSAMetadataDoc->getNode(".name"));
+        if (KName == KMap.end() || !KName->second.isString() ||
+            KName->second.getString() != Name->second.getString())
+          continue;
+        for (auto &F : OKMap)
+          KMap[copyDocNode(*HSAMetadataDoc, F.first)] =
+              copyDocNode(*HSAMetadataDoc, F.second);
+      }
+    }
+  }
+}
+
 bool MetadataStreamerMsgPackV4::emitTo(AMDGPUTargetStreamer &TargetStreamer) {
   DelayedExprs->resolveDelayedExpressions();
+  applyMetadataOverride();
   return TargetStreamer.EmitHSAMetadata(*HSAMetadataDoc, true);
 }
 
@@ -564,10 +638,17 @@ void MetadataStreamerMsgPackV4::begin(const Module &Mod,
   emitPrintf(Mod);
   getRootMetadata("amdhsa.kernels") = HSAMetadataDoc->getArrayNode();
   DelayedExprs->clear();
+  MetadataOverride.clear();
+  if (const NamedMDNode *NMD =
+          Mod.getNamedMetadata("amdgpu.hsa.metadata.override"))
+    if (NMD->getNumOperands() == 1 && NMD->getOperand(0)->getNumOperands() == 1)
+      if (auto *S = dyn_cast<MDString>(NMD->getOperand(0)->getOperand(0)))
+        MetadataOverride = S->getString().str();
 }
 
 void MetadataStreamerMsgPackV4::end() {
   DelayedExprs->resolveDelayedExpressions();
+  applyMetadataOverride();
   std::string HSAMetadataString;
   raw_string_ostream StrOS(HSAMetadataString);
   HSAMetadataDoc->toYAML(StrOS);

@@ -118,6 +118,12 @@ protected:
   void emitHiddenKernelArgs(const MachineFunction &MF, unsigned &Offset,
                             msgpack::ArrayDocNode Args) override;
 
+  /// YAML from the module's !amdgpu.hsa.metadata.override, merged into the
+  /// document after the delayed expressions are resolved.
+  std::string MetadataOverride;
+
+  void applyMetadataOverride();
+
   msgpack::DocNode &getRootMetadata(StringRef Key) {
     return HSAMetadataDoc->getRoot().getMap(/*Convert=*/true)[Key];
   }
