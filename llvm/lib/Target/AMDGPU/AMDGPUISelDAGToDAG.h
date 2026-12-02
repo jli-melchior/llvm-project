@@ -69,6 +69,7 @@ public:
   bool matchLoadD16FromBuildVector(SDNode *N) const;
   bool widenRegionLoad16(SDNode *N) const;
   void PreprocessISelDAG() override;
+  ScheduleDAGSDNodes *createRequiredScheduler() override;
   void Select(SDNode *N) override;
   void PostprocessISelDAG() override;
 

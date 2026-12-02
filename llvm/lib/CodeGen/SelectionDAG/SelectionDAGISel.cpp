@@ -2229,6 +2229,8 @@ SelectionDAGISel::FinishBasicBlock() {
 /// one preferred by the target.
 ///
 ScheduleDAGSDNodes *SelectionDAGISel::CreateScheduler() {
+  if (ScheduleDAGSDNodes *Required = createRequiredScheduler())
+    return Required;
   return ISHeuristic(this, OptLevel);
 }
 

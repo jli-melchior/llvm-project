@@ -64,6 +64,20 @@ static cl::opt<unsigned>
 BranchOffsetBits("amdgpu-s-branch-bits", cl::ReallyHidden, cl::init(16),
                  cl::desc("Restrict range of branch instructions (DEBUG)"));
 
+// A strict sched.{vgpr,sgpr,agpr} pin is a hard allocation constraint. When
+// the allocator still put the value elsewhere, report it. Always an error in
+// "amdgpu-exact-asm" functions.
+enum class StrictPinDiagKind { None, Warning, Error };
+static cl::opt<StrictPinDiagKind> StrictPinDiag(
+    "amdgpu-strict-pin-diag", cl::Hidden,
+    cl::desc("Diagnose strict sched.vgpr/sgpr/agpr pins the register "
+             "allocator did not honour (always an error under "
+             "\"amdgpu-exact-asm\")"),
+    cl::init(StrictPinDiagKind::Warning),
+    cl::values(clEnumValN(StrictPinDiagKind::None, "none", "no diagnostic"),
+               clEnumValN(StrictPinDiagKind::Warning, "warning", "warning"),
+               clEnumValN(StrictPinDiagKind::Error, "error", "error")));
+
 static cl::opt<bool> Fix16BitCopies(
   "amdgpu-fix-16-bit-physreg-copies",
   cl::desc("Fix copies between 32 and 16 bit registers by extending to 32 bit"),
@@ -2678,6 +2692,28 @@ bool SIInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
       Dst = RI.getSubReg(Dst, DstSub);
     if (unsigned SrcSub = MI.getOperand(1).getSubReg())
       Src = RI.getSubReg(Src, SrcSub);
+    // A strict pin to a fixed register is a hard constraint; say so when the
+    // allocator did not meet it instead of silently using another register.
+    int64_t RegNum = MI.getOperand(2).getImm();
+    bool Strict = MI.getOperand(3).getImm() != 0;
+    if (Strict && RegNum >= 0 && RI.getHWRegIndex(Dst) != RegNum) {
+      const Function &F = MBB.getParent()->getFunction();
+      StrictPinDiagKind Kind = AMDGPU::isExactAsmFunction(F)
+                                   ? StrictPinDiagKind::Error
+                                   : StrictPinDiag.getValue();
+      if (Kind != StrictPinDiagKind::None) {
+        std::string Msg;
+        raw_string_ostream OS(Msg);
+        OS << "strict register pin not honoured: value pinned to "
+           << (RI.isSGPRReg(MBB.getParent()->getRegInfo(), Dst) ? 's'
+               : RI.isAGPR(MBB.getParent()->getRegInfo(), Dst)  ? 'a'
+                                                                 : 'v')
+           << RegNum << " was allocated to " << printReg(Dst, &RI);
+        F.getContext().diagnose(DiagnosticInfoUnsupported(
+            F, Msg, MI.getDebugLoc(),
+            Kind == StrictPinDiagKind::Error ? DS_Error : DS_Warning));
+      }
+    }
     if (Dst != Src)
       copyPhysReg(MBB, MI, DL, Dst, Src, MI.getOperand(1).isKill());
     MI.eraseFromParent();
