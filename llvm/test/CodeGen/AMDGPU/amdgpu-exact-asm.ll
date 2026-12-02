@@ -4,6 +4,8 @@
 ; selected: no waits, no hazard nops, no s_delay_alu, no s_clause, no VOPD, no
 ; s_set_vgpr_msb, no gfx1250 entry sequence, no VGPR dealloc message, and no
 ; machine scheduling. The same body without the attribute is the reference.
+; VGPR MSBs are user-owned: see amdgpu-exact-asm-msb-err.ll and
+; amdgpu-user-vgpr-msb*.mir.
 
 declare i32 @llvm.amdgcn.workitem.id.x()
 declare i32 @llvm.amdgcn.sched.vgpr.i32(i32, i32, i32)
@@ -18,7 +20,6 @@ declare float @llvm.exp2.f32(float)
 ; CHECK: s_wait_loadcnt
 ; CHECK: v_exp_f32_e32
 ; CHECK-NEXT: v_nop
-; CHECK: s_set_vgpr_msb
 ; CHECK: ;;#ASMSTART
 ; CHECK: s_sendmsg sendmsg(MSG_DEALLOC_VGPRS)
 ; CHECK-NEXT: s_endpgm
@@ -41,8 +42,8 @@ define amdgpu_kernel void @ref(ptr addrspace(1) %in, ptr addrspace(1) %out) #0 {
 ; CHECK-NEXT: v_cndmask_b32_e64 v4, 0, 0xffffffc0, vcc_lo
 ; CHECK-NEXT: v_ldexp_f32 v1, v1, v4
 ; CHECK-NEXT: v_add_f32_e32 v1, v1, v2
-; CHECK-NEXT: v_mul_f32_e32 v{{[0-9]+}} /*v300*/, v1, v3
-; CHECK-NEXT: v_add_f32_e32 v1, 1.0, v{{[0-9]+}} /*v300*/
+; CHECK-NEXT: v_mul_f32_e32 v200, v1, v3
+; CHECK-NEXT: v_add_f32_e32 v1, 1.0, v200
 ; CHECK-NEXT: global_store_b32 v0, v1, s[2:3] scale_offset
 ; CHECK-NEXT: ;;#ASMSTART
 ; CHECK-NEXT: global_load_b32 v10, v0, s[0:1]
@@ -126,7 +127,7 @@ define internal void @body(ptr addrspace(1) %in, ptr addrspace(1) %out) alwaysin
   %x = fadd float %ea, %b
   %y = fmul float %x, %c
   %yi = bitcast float %y to i32
-  %hi = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %yi, i32 300, i32 1)
+  %hi = call i32 @llvm.amdgcn.sched.vgpr.i32(i32 %yi, i32 200, i32 1)
   %hf = bitcast i32 %hi to float
   %z = fadd float %hf, 1.0
   %q = getelementptr float, ptr addrspace(1) %out, i32 %tid

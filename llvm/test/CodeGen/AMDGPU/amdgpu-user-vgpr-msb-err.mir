@@ -1,0 +1,50 @@
+# RUN: not llc -mtriple=amdgcn -mcpu=gfx1250 -run-pass=amdgpu-lower-vgpr-encoding -verify-machineinstrs -o /dev/null %s 2>&1 | FileCheck %s
+
+# User-owned VGPR MSB mode ("amdgpu-exact-asm" or "amdgpu-user-vgpr-msb"): the pass
+# inserts no S_SET_VGPR_MSB, tracks the author's switches (inline asm text, the MI,
+# s_setreg MODE) across the CFG, and errors on operands the current mode cannot reach.
+
+--- |
+  define amdgpu_kernel void @bad_low_src_under_hi_mode() #0 { ret void }
+  define amdgpu_kernel void @bad_no_switch() #1 { ret void }
+  define amdgpu_kernel void @bad_join() #0 { ret void }
+  attributes #0 = { "amdgpu-user-vgpr-msb"="true" }
+  attributes #1 = { "amdgpu-exact-asm"="true" }
+...
+# CHECK: error: {{.*}}in function bad_low_src_under_hi_mode {{.*}}: user-owned VGPR MSB: operand src0 needs MSB 0 but the current s_set_vgpr_msb mode (0xb) has src0=3 in: $vgpr202 = V_MOV_B32_e32 $vgpr2
+---
+name: bad_low_src_under_hi_mode
+tracksRegLiveness: false
+body: |
+  bb.0:
+    INLINEASM &"s_set_vgpr_msb 0xc00b", 1 /* sideeffect attdialect */
+    $vgpr202 = V_MOV_B32_e32 $vgpr2, implicit $exec
+    S_ENDPGM 0
+...
+
+# CHECK: error: {{.*}}in function bad_no_switch {{.*}}: user-owned VGPR MSB: operand dst needs MSB 1 but the current s_set_vgpr_msb mode (0x0) has dst=0 in: $vgpr300 = V_MOV_B32_e32 $vgpr1
+---
+name: bad_no_switch
+tracksRegLiveness: false
+body: |
+  bb.0:
+    $vgpr300 = V_MOV_B32_e32 $vgpr1, implicit $exec
+    S_ENDPGM 0
+...
+
+# CHECK: error: {{.*}}in function bad_join {{.*}}: user-owned VGPR MSB: the s_set_vgpr_msb mode is not known here (predecessors disagree or an unparsable switch) in: $vgpr1 = V_MOV_B32_e32 $vgpr2
+---
+name: bad_join
+tracksRegLiveness: false
+body: |
+  bb.0:
+    S_CBRANCH_SCC1 %bb.2, implicit undef $scc
+  bb.1:
+    INLINEASM &"s_set_vgpr_msb 0x40", 1 /* sideeffect attdialect */
+    S_BRANCH %bb.3
+  bb.2:
+    INLINEASM &"s_set_vgpr_msb 0x0", 1 /* sideeffect attdialect */
+  bb.3:
+    $vgpr1 = V_MOV_B32_e32 $vgpr2, implicit $exec
+    S_ENDPGM 0
+...

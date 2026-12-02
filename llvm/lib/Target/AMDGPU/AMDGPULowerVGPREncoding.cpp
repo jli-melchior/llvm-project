@@ -37,6 +37,17 @@
 /// Consequentially the ABI is set to expect all 4 MSBs to be zero on entry.
 /// The pass must run very late in the pipeline to make sure no changes to VGPR
 /// operands will be made after it.
+///
+/// User-owned MSB mode ("amdgpu-exact-asm"="true" or
+/// "amdgpu-user-vgpr-msb"="true"): the author writes every S_SET_VGPR_MSB
+/// (inline asm "s_set_vgpr_msb <imm>" or the MI itself) and the pass inserts
+/// none. It tracks the mode through the author's switches (and
+/// S_SETREG_IMM32_B32 to MODE) across the CFG and reports an error for every
+/// instruction whose VGPR operands cannot be encoded under the mode in effect,
+/// e.g. a compiler-selected v_mov_b32 v202, v2 after "s_set_vgpr_msb 3" would
+/// read v770, or a VGPR >= 256 in an operand without MSB bits. Because v<N>
+/// and v<N+256k> share an encoding, a check is all that is needed for the
+/// operands to be encoded correctly.
 //
 //===----------------------------------------------------------------------===//
 
@@ -45,8 +56,11 @@
 #include "GCNSubtarget.h"
 #include "SIDefines.h"
 #include "SIInstrInfo.h"
+#include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/bit.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
+#include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -130,6 +144,9 @@ class AMDGPULowerVGPREncoding {
 
 public:
   bool run(MachineFunction &MF);
+
+  /// User-owned MSB mode: track and check, insert nothing.
+  bool runUserMode(MachineFunction &MF);
 
 private:
   const SIInstrInfo *TII;
@@ -569,11 +586,180 @@ bool AMDGPULowerVGPREncoding::handleSetregMode(MachineInstr &MI) {
   return true;
 }
 
+namespace {
+/// Tracked user mode: Unknown = not reached yet, Known(Mode), Conflict =
+/// predecessors disagree or a switch could not be parsed.
+struct UserMSBState {
+  enum KindTy : uint8_t { Unknown, Known, Conflict } Kind = Unknown;
+  unsigned Mode = 0;
+  static UserMSBState known(unsigned M) { return {Known, M & 0xff}; }
+  bool operator==(const UserMSBState &O) const {
+    return Kind == O.Kind && (Kind != Known || Mode == O.Mode);
+  }
+  void meet(const UserMSBState &O) {
+    if (O.Kind == Unknown || Kind == Conflict)
+      return;
+    if (Kind == Unknown || O.Kind == Conflict || O.Mode != Mode)
+      *this = Kind == Unknown ? O : UserMSBState{Conflict, 0};
+  }
+};
+} // namespace
+
+/// If \p MI switches the VGPR MSB mode, update \p S and return true.
+static bool applyUserMSBSwitch(const MachineInstr &MI, const GCNSubtarget &ST,
+                               UserMSBState &S) {
+  if (MI.getOpcode() == AMDGPU::S_SET_VGPR_MSB) {
+    S = UserMSBState::known(MI.getOperand(0).getImm());
+    return true;
+  }
+  if (MI.getOpcode() == AMDGPU::S_SETREG_IMM32_B32 &&
+      ST.hasSetregVGPRMSBFixup() && isSetregMode(MI, *ST.getInstrInfo())) {
+    // The setreg writes imm32[12:19] (MODE format) into the MSBs.
+    const MachineOperand *Imm =
+        ST.getInstrInfo()->getNamedOperand(MI, AMDGPU::OpName::imm);
+    unsigned Bits = (Imm->getImm() & AMDGPU::Hwreg::VGPR_MSB_MASK) >>
+                    llvm::countr_zero<unsigned>(AMDGPU::Hwreg::VGPR_MSB_MASK);
+    S = UserMSBState::known(llvm::rotr<uint8_t>(Bits, 2));
+    return true;
+  }
+  if (!MI.isInlineAsm())
+    return false;
+  StringRef Text = MI.getOperand(InlineAsm::MIOp_AsmString).getSymbolName();
+  bool Found = false;
+  SmallVector<StringRef, 8> Lines;
+  Text.split(Lines, '\n');
+  for (StringRef L : Lines) {
+    L = L.trim();
+    if (!L.consume_front("s_set_vgpr_msb"))
+      continue;
+    Found = true;
+    L = L.split(';').first.split("//").first.trim();
+    uint64_t V;
+    if (L.getAsInteger(0, V))
+      S = {UserMSBState::Conflict, 0};
+    else
+      S = UserMSBState::known(V);
+  }
+  return Found;
+}
+
+bool AMDGPULowerVGPREncoding::runUserMode(MachineFunction &MF) {
+  const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
+  TII = ST.getInstrInfo();
+  TRI = ST.getRegisterInfo();
+
+  // Forward dataflow of the mode over the CFG (entry mode is 0).
+  DenseMap<const MachineBasicBlock *, UserMSBState> In, Out;
+  ReversePostOrderTraversal<MachineFunction *> RPOT(&MF);
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (MachineBasicBlock *B : RPOT) {
+      UserMSBState S;
+      if (B == &MF.front())
+        S = UserMSBState::known(0);
+      for (MachineBasicBlock *P : B->predecessors())
+        S.meet(Out.lookup(P));
+      In[B] = S;
+      for (const MachineInstr &MI : B->instrs())
+        applyUserMSBSwitch(MI, ST, S);
+      if (!(Out.lookup(B) == S)) {
+        Out[B] = S;
+        Changed = true;
+      }
+    }
+  }
+
+  static const char *FieldNames[] = {"src0", "src1", "src2", "dst"};
+  const Function &F = MF.getFunction();
+  bool Modified = false;
+  auto Error = [&](const MachineInstr &MI, const Twine &Msg) {
+    std::string Str;
+    raw_string_ostream OS(Str);
+    MI.print(OS, /*IsStandalone=*/true, /*SkipOpers=*/false,
+             /*SkipDebugLoc=*/true, /*AddNewLine=*/false);
+    F.getContext().diagnose(DiagnosticInfoUnsupported(
+        F, "user-owned VGPR MSB: " + Msg + " in: " + OS.str(),
+        MI.getDebugLoc()));
+  };
+
+  for (MachineBasicBlock &B : MF) {
+    UserMSBState S = In.lookup(&B);
+    if (S.Kind == UserMSBState::Unknown) // unreachable block
+      S = UserMSBState::known(0);
+    for (MachineInstr &MI : B.instrs()) {
+      if (applyUserMSBSwitch(MI, ST, S) || MI.isMetaInstruction() ||
+          MI.isInlineAsm() || MI.isBundle())
+        continue;
+      auto Ops = AMDGPU::getVGPRLoweringOperandTables(MI.getDesc());
+      // Operands with MSB bits.
+      SmallVector<unsigned, 8> Covered;
+      if (Ops.first) {
+        for (const AMDGPU::OpName *Tab : {Ops.first, Ops.second}) {
+          if (!Tab)
+            continue;
+          for (unsigned I = 0; I < OpNum; ++I) {
+            if (Tab[I] == AMDGPU::OpName::NUM_OPERAND_NAMES)
+              continue;
+            int Idx = AMDGPU::getNamedOperandIdx(MI.getOpcode(), Tab[I]);
+            if (Idx >= 0)
+              Covered.push_back(Idx);
+          }
+        }
+        ModeTy Need;
+        computeMode(Need, MI, Ops.first, Ops.second);
+        auto Mismatch = [&](const ModeTy &N) -> int {
+          for (unsigned I = 0; I < OpNum; ++I)
+            if (N.Ops[I].MSBits &&
+                *N.Ops[I].MSBits != ((S.Mode >> (I * BitsPerField)) & 3))
+              return I;
+          return -1;
+        };
+        bool NeedsAny = any_of(Need.Ops, [](const OpMode &O) {
+          return O.MSBits.has_value();
+        });
+        if (NeedsAny && S.Kind != UserMSBState::Known) {
+          Error(MI, "the s_set_vgpr_msb mode is not known here "
+                    "(predecessors disagree or an unparsable switch)");
+        } else if (int Bad = Mismatch(Need); NeedsAny && Bad >= 0) {
+          // A commutable instruction may still fit after swapping sources.
+          bool Fixed = false;
+          if (MI.isCommutable() && TII->commuteInstruction(MI)) {
+            ModeTy NeedC;
+            computeMode(NeedC, MI, Ops.first, Ops.second);
+            if (Mismatch(NeedC) < 0)
+              Fixed = Modified = true;
+            else if (!TII->commuteInstruction(MI))
+              llvm_unreachable("Failed to restore commuted instruction.");
+          }
+          if (!Fixed)
+            Error(MI, Twine("operand ") + FieldNames[Bad] + " needs MSB " +
+                          Twine(*Need.Ops[Bad].MSBits) +
+                          " but the current s_set_vgpr_msb mode (0x" +
+                          Twine::utohexstr(S.Mode) + ") has " +
+                          FieldNames[Bad] + "=" +
+                          Twine((S.Mode >> (Bad * BitsPerField)) & 3));
+        }
+      }
+      // VGPR operands without MSB bits (e.g. WMMA scale sources, or any
+      // operand of an instruction without a lowering table) must be < v256.
+      for (const auto &[Idx, MO] : enumerate(MI.explicit_operands())) {
+        std::optional<unsigned> M = getMSBs(MO);
+        if (M && *M && !is_contained(Covered, (unsigned)Idx))
+          Error(MI, "operand " + Twine(Idx) +
+                        " is a VGPR >= v256 but has no MSB field");
+      }
+    }
+  }
+  return Modified;
+}
+
 bool AMDGPULowerVGPREncoding::run(MachineFunction &MF) {
   const GCNSubtarget &ST = MF.getSubtarget<GCNSubtarget>();
-  if (!ST.has1024AddressableVGPRs() ||
-      AMDGPU::isExactAsmFunction(MF.getFunction()))
+  if (!ST.has1024AddressableVGPRs())
     return false;
+  if (AMDGPU::isExactAsmFunction(MF.getFunction()) ||
+      MF.getFunction().getFnAttribute("amdgpu-user-vgpr-msb").getValueAsBool())
+    return runUserMode(MF);
 
   TII = ST.getInstrInfo();
   TRI = ST.getRegisterInfo();
