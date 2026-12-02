@@ -20043,7 +20043,11 @@ SITargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI_,
   auto [Kind, Idx, NumRegs] = AMDGPU::parseAsmConstraintPhysReg(Constraint);
   if (Kind != '\0') {
     if (Kind == 'v') {
-      RC = &AMDGPU::VGPR_32_Lo256RegClass;
+      // Operands must be encodable without s_set_vgpr_msb, so they are limited
+      // to v0-v255. A clobber (VT == Other) is never encoded; accept the full
+      // file so asm that switches MSBs itself can declare v256+ as clobbered.
+      RC = VT.SimpleTy == MVT::Other ? &AMDGPU::VGPR_32RegClass
+                                     : &AMDGPU::VGPR_32_Lo256RegClass;
     } else if (Kind == 's') {
       RC = &AMDGPU::SGPR_32RegClass;
     } else if (Kind == 'a') {
