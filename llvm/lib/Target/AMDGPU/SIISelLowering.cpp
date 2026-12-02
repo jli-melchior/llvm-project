@@ -61,6 +61,12 @@ using namespace llvm::SDPatternMatch;
 
 STATISTIC(NumTailCalls, "Number of tail calls");
 
+static cl::opt<bool> AsmHiVGPROperands(
+    "amdgpu-asm-hi-vgpr-operands",
+    cl::desc("Allow inline asm operand constraints {vN} with N >= 256 (the asm "
+             "author handles s_set_vgpr_msb)"),
+    cl::init(false));
+
 static cl::opt<bool>
     DisableLoopAlignment("amdgpu-disable-loop-alignment",
                          cl::desc("Do not align and prefetch loops"),
@@ -20072,8 +20078,11 @@ SITargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI_,
       // Operands must be encodable without s_set_vgpr_msb, so they are limited
       // to v0-v255. A clobber (VT == Other) is never encoded; accept the full
       // file so asm that switches MSBs itself can declare v256+ as clobbered.
-      RC = VT.SimpleTy == MVT::Other ? &AMDGPU::VGPR_32RegClass
-                                     : &AMDGPU::VGPR_32_Lo256RegClass;
+      // With -amdgpu-asm-hi-vgpr-operands the author owns the MSB mode (e.g.
+      // "amdgpu-exact-asm"), so operands may name any VGPR too.
+      RC = VT.SimpleTy == MVT::Other || AsmHiVGPROperands
+               ? &AMDGPU::VGPR_32RegClass
+               : &AMDGPU::VGPR_32_Lo256RegClass;
     } else if (Kind == 's') {
       RC = &AMDGPU::SGPR_32RegClass;
     } else if (Kind == 'a') {
