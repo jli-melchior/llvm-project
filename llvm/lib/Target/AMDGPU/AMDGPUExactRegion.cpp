@@ -275,15 +275,17 @@ public:
   bool runOnMachineFunction(MachineFunction &MF) override;
 };
 
-/// Runs right after register allocation: report anything the allocator put
-/// inside a region (copies, spills, reloads, rematerialized defs).
+/// Runs right after register allocation: move split copies on the region's
+/// entry edge in front of the begin marker, then report anything else the
+/// allocator put inside a region (copies, spills, reloads, rematerialized
+/// defs).
 class AMDGPUExactRegionCheck : public MachineFunctionPass {
 public:
   static char ID;
   AMDGPUExactRegionCheck() : MachineFunctionPass(ID) {}
   StringRef getPassName() const override { return "AMDGPU exact region check"; }
   void getAnalysisUsage(AnalysisUsage &AU) const override {
-    AU.setPreservesAll();
+    AU.setPreservesCFG();
     MachineFunctionPass::getAnalysisUsage(AU);
   }
   bool runOnMachineFunction(MachineFunction &MF) override;
@@ -336,8 +338,64 @@ bool AMDGPUExactRegionCheck::runOnMachineFunction(MachineFunction &MF) {
   SIMachineFunctionInfo *MFI = MF.getInfo<SIMachineFunctionInfo>();
   MFI->invalidateExactRegions();
   auto Recorded = std::move(MFI->ExactRegionPreRAInstrs);
-  if (!Recorded || ExactRegionDiag == RegionDiagKind::None)
+  if (!Recorded)
     return false;
+  // Live-range split copies the allocator put on a region's entry or exit edge
+  // belong outside: between a begin marker and the end of its block (and at
+  // the top of a sole successor block) they move in front of the marker, like
+  // the PHI glue AMDGPUExactRegionPrepare moves before RA; in front of an end
+  // marker (and in a pure-copy sole predecessor block) they move after it.
+  bool Changed = false;
+  auto IsSplitCopy = [&](const MachineInstr &MI) {
+    return MI.isCopy() && !Recorded->contains(&MI);
+  };
+  auto MoveCopies = [&](MachineBasicBlock::iterator From,
+                        MachineBasicBlock::iterator To,
+                        MachineBasicBlock &Dst,
+                        MachineBasicBlock::iterator Where) {
+    for (MachineBasicBlock::iterator I = From; I != To;) {
+      MachineInstr &MI = *I++;
+      if (!IsSplitCopy(MI))
+        break;
+      MI.removeFromParent();
+      Dst.insert(Where, &MI);
+      Changed = true;
+    }
+  };
+  for (MachineBasicBlock &MBB : MF) {
+    for (MachineInstr &M : make_early_inc_range(MBB)) {
+      MachineBasicBlock::iterator MIt(M);
+      if (AMDGPU::isExactRegionBegin(M)) {
+        MoveCopies(std::next(MIt), MBB.getFirstTerminator(), MBB, MIt);
+        if (MBB.getFirstTerminator() == std::next(MIt) &&
+            MBB.succ_size() == 1 && (*MBB.succ_begin())->pred_size() == 1) {
+          MachineBasicBlock &S = **MBB.succ_begin();
+          MoveCopies(S.begin(), S.getFirstTerminator(), MBB, MIt);
+        }
+      } else if (AMDGPU::isExactRegionEnd(M)) {
+        MachineBasicBlock::iterator After = std::next(MIt);
+        // Copies in front of the marker, then a pure-copy sole predecessor.
+        if (std::all_of(MBB.begin(), MIt,
+                        [&](const MachineInstr &MI) { return IsSplitCopy(MI); }))
+          MoveCopies(MBB.begin(), MIt, MBB, After);
+        if (MBB.pred_size() == 1 && MBB.begin() == MIt) {
+          MachineBasicBlock &P = **MBB.pred_begin();
+          MachineBasicBlock::iterator PT = P.getFirstTerminator();
+          bool PureCopies =
+              P.succ_size() == 1 &&
+              std::all_of(P.begin(), PT,
+                          [&](const MachineInstr &MI) { return IsSplitCopy(MI); }) &&
+              std::all_of(PT, P.end(), [](const MachineInstr &MI) {
+                return MI.isUnconditionalBranch();
+              });
+          if (PureCopies)
+            MoveCopies(P.begin(), PT, MBB, After);
+        }
+      }
+    }
+  }
+  if (ExactRegionDiag == RegionDiagKind::None)
+    return Changed;
   AMDGPU::ExactRegionInfo Regions(MF);
   const SIInstrInfo *TII = MF.getSubtarget<GCNSubtarget>().getInstrInfo();
   const Function &F = MF.getFunction();
@@ -371,7 +429,7 @@ bool AMDGPUExactRegionCheck::runOnMachineFunction(MachineFunction &MF) {
           MI.getDebugLoc(),
           ExactRegionDiag == RegionDiagKind::Error ? DS_Error : DS_Warning));
     }
-  return false;
+  return Changed;
 }
 
 char AMDGPUExactRegionPrepare::ID = 0;
