@@ -25,6 +25,11 @@ STATISTIC(NumLiteralConstantsFolded,
 
 using namespace llvm;
 
+static cl::opt<bool> ExactRegionShrinkAddK(
+    "amdgpu-exact-region-shrink-addk", cl::Hidden, cl::init(false),
+    cl::desc("Inside exact regions, still shrink s_add_co_i32 sX, sX, imm16 "
+             "to s_addk_co_i32"));
+
 // Hand-scheduled code may want "s_mov_b32 sN, <literal>" kept as written.
 static cl::opt<bool> ShrinkSMovK(
     "amdgpu-shrink-s-movk",
@@ -894,7 +899,10 @@ bool SIShrinkInstructions::run(MachineFunction &MF) {
     for (I = MBB.begin(); I != MBB.end(); I = Next) {
       Next = std::next(I);
       MachineInstr &MI = *I;
-      if (Regions.contains(MI))
+      // In a region only the opt-in s_add_co_i32 -> s_addk_co_i32 shrink (the
+      // SOPK form hand-written kernels use for a K cursor) may run.
+      if (Regions.contains(MI) &&
+          !(ExactRegionShrinkAddK && MI.getOpcode() == AMDGPU::S_ADD_I32))
         continue;
 
       if (MI.getOpcode() == AMDGPU::V_MOV_B32_e32) {

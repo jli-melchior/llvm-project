@@ -314,10 +314,12 @@ static bool runScheduleBank(MachineFunction &MF) {
   // strictly pinned to another register is a copy the author asked for
   // (the value is wanted in both registers). Keep it untied and leave the
   // source's hint alone, so RA keeps both pins and expandPostRAPseudo emits
-  // the copy exactly at the pin.
+  // the copy exactly at the pin. In a function with exact regions this holds
+  // outside the regions too (e.g. per-MSB-bank copies made before the region
+  // loop): a tied copy pin would re-hint its source to the copy's register.
   const bool ExactAsm = AMDGPU::isExactAsmFunction(MF.getFunction());
   auto IsCopyPin = [&](const MachineInstr &MI, ScheduleHintKind Kind) {
-    if ((!ExactAsm && !Regions.contains(MI)) || Kind == SHK_Bank ||
+    if ((!ExactAsm && Regions.empty()) || Kind == SHK_Bank ||
         MI.getOperand(3).getImm() == 0)
       return false;
     Register Src = MI.getOperand(1).getReg();
