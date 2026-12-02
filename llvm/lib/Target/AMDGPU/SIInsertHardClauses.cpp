@@ -32,6 +32,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AMDGPU.h"
+#include "AMDGPUExactRegion.h"
 #include "GCNSubtarget.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
@@ -220,6 +221,7 @@ public:
       return false;
 
     const SIInstrInfo *SII = ST->getInstrInfo();
+    AMDGPU::ExactRegionInfo Regions(MF);
 
     bool Changed = false;
     for (auto &MBB : MF) {
@@ -235,6 +237,9 @@ public:
           // Respect existing explicit clauses. Re-clausing instructions that
           // are already covered by an S_CLAUSE can create nested clauses.
           ExistingClauseRemaining = (MI.getOperand(0).getImm() & 63) + 1;
+          Type = HARDCLAUSE_ILLEGAL;
+        } else if (AMDGPU::isExactRegionMarker(MI) || Regions.contains(MI)) {
+          // No clause inside an exact region or across its boundary.
           Type = HARDCLAUSE_ILLEGAL;
         } else {
           Type = getHardClauseType(MI);

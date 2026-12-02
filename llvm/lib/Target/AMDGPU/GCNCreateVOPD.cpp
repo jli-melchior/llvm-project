@@ -25,6 +25,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AMDGPU.h"
+#include "AMDGPUExactRegion.h"
 #include "GCNSubtarget.h"
 #include "GCNVOPDUtils.h"
 #include "SIInstrInfo.h"
@@ -314,6 +315,7 @@ public:
 
     const SIInstrInfo *SII = ST->getInstrInfo();
     bool Changed = false;
+    AMDGPU::ExactRegionInfo Regions(MF);
 
     for (MachineBasicBlock &MBB : MF) {
       SmallVector<VOPDCandidate, 8> Candidates;
@@ -326,6 +328,9 @@ public:
         if (FirstMI->isDebugInstr())
           continue;
         MachineInstr *SecondMI = &*MII;
+        // Never fuse inside an exact region.
+        if (Regions.contains(*FirstMI) || Regions.contains(*SecondMI))
+          continue;
 
         if (std::optional<VOPDMatchInfo> Match =
                 tryMatchVOPDPair(*SII, *FirstMI, *SecondMI))

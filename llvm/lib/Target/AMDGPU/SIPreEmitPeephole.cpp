@@ -19,6 +19,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AMDGPU.h"
+#include "AMDGPUExactRegion.h"
 #include "GCNSubtarget.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/CodeGen/MachineDominators.h"
@@ -855,8 +856,12 @@ bool SIPreEmitPeephole::run(MachineFunction &MF, MachineLoopInfo *LoopInfo) {
   bool Changed = false;
 
   MF.RenumberBlocks();
+  // Blocks touching an exact region are left as written.
+  AMDGPU::ExactRegionInfo Regions(MF);
 
   for (MachineBasicBlock &MBB : MF) {
+    if (Regions.touches(MBB))
+      continue;
     Changed |= removeRedundantModeWrites(MBB);
 
     MachineBasicBlock::iterator TermI = MBB.getFirstTerminator();
@@ -914,6 +919,8 @@ bool SIPreEmitPeephole::run(MachineFunction &MF, MachineLoopInfo *LoopInfo) {
   if (!ST.hasGFX940Insts())
     return Changed;
   for (MachineBasicBlock &MBB : MF) {
+    if (Regions.touches(MBB))
+      continue;
     // Unpack packed instructions overlapped by MFMAs. This allows the
     // compiler to co-issue unpacked instructions with MFMA
     auto SchedModel = TII->getSchedModel();

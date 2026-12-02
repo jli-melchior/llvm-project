@@ -13,6 +13,7 @@
 
 #include "AMDGPUWaitSGPRHazards.h"
 #include "AMDGPU.h"
+#include "AMDGPUExactRegion.h"
 #include "GCNSubtarget.h"
 #include "SIInstrInfo.h"
 #include "llvm/ADT/SmallBitVector.h"
@@ -149,6 +150,8 @@ public:
   };
 
   DenseMap<const MachineBasicBlock *, BlockHazardState> BlockState;
+  /// Exact regions: track through them, emit nothing inside.
+  AMDGPU::ExactRegionInfo Regions;
 
   static constexpr unsigned WAVE32_NOPS = 4;
   static constexpr unsigned WAVE64_NOPS = 8;
@@ -266,7 +269,7 @@ public:
           State.ActiveFlat = false;
         } else {
           State.Tracked.reset();
-          if (Emit)
+          if (Emit && !Regions.contains(*MI))
             insertHazardCull(MBB, MI);
           continue;
         }
@@ -371,7 +374,7 @@ public:
           Wait |= WA_VALU;
         if (CullSGPRHazardsOnFunctionBoundary && State.Tracked.any()) {
           State.Tracked.reset();
-          if (Emit)
+          if (Emit && !Regions.contains(*MI))
             insertHazardCull(MBB, MI);
         }
       } else {
@@ -384,6 +387,10 @@ public:
           processOperand(Op, true);
         }
       }
+
+      // Inside an exact region the author handles the hazard.
+      if (Wait && Regions.contains(*MI))
+        Wait = 0;
 
       // Apply wait
       if (Wait) {
@@ -450,7 +457,11 @@ public:
     const unsigned VccLoIdx = *sgprNumber(AMDGPU::VCC_LO, *TRI);
     const unsigned VccHiIdx = *sgprNumber(AMDGPU::VCC_HI, *TRI);
     bool Changed = false;
+    Regions.compute(MF);
     for (MachineBasicBlock &MBB : MF) {
+      // Waits inside exact regions are the author's; leave such blocks alone.
+      if (Regions.touches(MBB))
+        continue;
       SmallBitVector WriteSet(128), PendingSALUWriteSet(128),
           PendingVALUWriteSet(128);
       MachineInstr *PrevWait = nullptr;
@@ -576,6 +587,7 @@ public:
     TII = ST->getInstrInfo();
     TRI = ST->getRegisterInfo();
     MRI = &MF.getRegInfo();
+    Regions.compute(MF);
     DsNopCount = ST->isWave64() ? WAVE64_NOPS : WAVE32_NOPS;
 
     // VALU mask write hazards have already been handled, but this pass

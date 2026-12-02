@@ -59,6 +59,7 @@
 
 #include "SILoadStoreOptimizer.h"
 #include "AMDGPU.h"
+#include "AMDGPUExactRegion.h"
 #include "GCNSubtarget.h"
 #include "SIDefines.h"
 #include "llvm/Analysis/AliasAnalysis.h"
@@ -2891,8 +2892,12 @@ bool SILoadStoreOptimizer::run(MachineFunction &MF) {
   // promoted to the IMM. This is tracked for an entire block at time.
   SmallPtrSet<MachineInstr *, 4> AnchorList;
   MemInfoMap Visited;
+  // No merging (or offset promotion) in blocks touching an exact region.
+  AMDGPU::ExactRegionInfo Regions(*this->MF);
 
   for (MachineBasicBlock &MBB : MF) {
+    if (Regions.touches(MBB))
+      continue;
     MachineBasicBlock::iterator SectionEnd;
     for (MachineBasicBlock::iterator I = MBB.begin(), E = MBB.end(); I != E;
          I = SectionEnd) {
