@@ -14,6 +14,7 @@
 #define LLVM_LIB_TARGET_AMDGPUHAZARDRECOGNIZERS_H
 
 #include "AMDGPUCoExecInfo.h"
+#include "AMDGPUExactRegion.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/MachineLoopInfo.h"
@@ -84,6 +85,12 @@ private:
 
   // Loop info for V_NOP hoisting, passed from the pass manager.
   MachineLoopInfo *MLI = nullptr;
+
+  /// Exact regions (hazard recognizer mode only): nothing is inserted or
+  /// fixed inside; at a begin marker hazards against earlier code are
+  /// resolved before the marker.
+  std::unique_ptr<AMDGPU::ExactRegionInfo> Regions;
+  unsigned exactRegionEntryNoops(MachineInstr *Begin);
 
   bool RunLdsBranchVmemWARHazardFixup;
 

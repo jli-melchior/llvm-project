@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AMDGPU.h"
+#include "AMDGPUExactRegion.h"
 #include "GCNSubtarget.h"
 #include "SIInstrInfo.h"
 #include "SIMachineFunctionInfo.h"
@@ -344,6 +345,8 @@ public:
     return (Imm & 0x780) ? nullptr : DelayAlu;
   }
 
+  AMDGPU::ExactRegionInfo Regions;
+
   bool runOnMachineBasicBlock(MachineBasicBlock &MBB, bool Emit) {
     DelayState State;
     for (auto *Pred : MBB.predecessors())
@@ -365,6 +368,10 @@ public:
     // Iterate over the contents of bundles, but don't emit any instructions
     // inside a bundle.
     for (auto &MI : MBB.instrs()) {
+      // No s_delay_alu inside an exact region, and none combined across its
+      // boundary.
+      if (AMDGPU::isExactRegionMarker(MI))
+        LastDelayAlu = nullptr;
       if (MI.isBundle() || MI.isMetaInstruction())
         continue;
 
@@ -432,7 +439,7 @@ public:
           }
         }
 
-        if (Emit && !MI.isBundledWithPred()) {
+        if (Emit && !MI.isBundledWithPred() && !Regions.contains(MI)) {
           // TODO: For VALU->SALU delays should we use s_delay_alu or s_nop or
           // just ignore them?
           LastDelayAlu = emitDelayAlu(MI, Delay, LastDelayAlu);
@@ -496,6 +503,7 @@ public:
     SII = ST->getInstrInfo();
     TRI = ST->getRegisterInfo();
     SchedModel = &SII->getSchedModel();
+    Regions.compute(MF);
 
     // Calculate the delay state for each basic block, iterating until we reach
     // a fixed point.

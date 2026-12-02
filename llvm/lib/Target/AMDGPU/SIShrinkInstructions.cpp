@@ -10,6 +10,7 @@
 
 #include "SIShrinkInstructions.h"
 #include "AMDGPU.h"
+#include "AMDGPUExactRegion.h"
 #include "GCNSubtarget.h"
 #include "Utils/AMDGPUBaseInfo.h"
 #include "llvm/ADT/Statistic.h"
@@ -885,12 +886,16 @@ bool SIShrinkInstructions::run(MachineFunction &MF) {
 
   unsigned VCCReg = ST->isWave32() ? AMDGPU::VCC_LO : AMDGPU::VCC;
   bool Changed = false;
+  // Instructions inside exact regions keep the encoding the author chose.
+  AMDGPU::ExactRegionInfo Regions(MF);
 
   for (MachineBasicBlock &MBB : MF) {
     MachineBasicBlock::iterator I, Next;
     for (I = MBB.begin(); I != MBB.end(); I = Next) {
       Next = std::next(I);
       MachineInstr &MI = *I;
+      if (Regions.contains(MI))
+        continue;
 
       if (MI.getOpcode() == AMDGPU::V_MOV_B32_e32) {
         // If this has a literal constant source that is the same as the

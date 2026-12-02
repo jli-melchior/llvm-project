@@ -83,6 +83,11 @@ GCNHazardRecognizer::GCNHazardRecognizer(
       ClauseUses(TRI.getNumRegUnits()), ClauseDefs(TRI.getNumRegUnits()) {
   MaxLookAhead = MF.getRegInfo().isPhysRegUsed(AMDGPU::AGPR0) ? 19 : 5;
   RunLdsBranchVmemWARHazardFixup = shouldRunLdsBranchVmemWARHazardFixup(MF, ST);
+  if (Mode == OperatingMode::HazardRecognizerMode) {
+    Regions = std::make_unique<AMDGPU::ExactRegionInfo>(MF);
+    if (Regions->empty())
+      Regions.reset();
+  }
   LLVM_DEBUG({
     if (isPreRA())
       dbgs() << "  PreRA hazard recognizer: " << MF.getName() << "\n";
@@ -700,8 +705,80 @@ void GCNHazardRecognizer::runOnInstruction(MachineInstr *MI) {
   AdvanceCycle();
 }
 
+unsigned GCNHazardRecognizer::exactRegionEntryNoops(MachineInstr *Begin) {
+  if (!AMDGPU::exactRegionResolvesEntryHazards(*Begin))
+    return 0;
+  MachineBasicBlock &MBB = *Begin->getParent();
+
+  // Wait for every outstanding ALU dependency (s_wait_alu 0): this resolves
+  // the hazards the fixups would handle with s_wait_alu / v_nop.
+  if (ST.getGeneration() >= AMDGPUSubtarget::GFX10) {
+    unsigned Enc = AMDGPU::DepCtr::getDefaultDepCtrEncoding(ST);
+    Enc = AMDGPU::DepCtr::encodeFieldVaVdst(Enc, 0);
+    Enc = AMDGPU::DepCtr::encodeFieldVaSdst(Enc, 0);
+    Enc = AMDGPU::DepCtr::encodeFieldVaSsrc(Enc, 0);
+    Enc = AMDGPU::DepCtr::encodeFieldVaVcc(Enc, 0);
+    Enc = AMDGPU::DepCtr::encodeFieldSaSdst(Enc, 0);
+    Enc = AMDGPU::DepCtr::encodeFieldVmVsrc(Enc, 0);
+    BuildMI(MBB, Begin, Begin->getDebugLoc(),
+            TII.get(AMDGPU::S_WAITCNT_DEPCTR))
+        .addImm(Enc);
+  }
+
+  // Wait-state and VALU-window (WMMA co-execution) hazards: look ahead at the
+  // first region instructions and pad before the marker by the most any of
+  // them needs. This is conservative: what a window instruction needs may come
+  // from region code (e.g. the previous iteration over the back-edge), which
+  // cannot be told apart here; the padding is paid once per region entry.
+  SmallVector<MachineInstr *, 32> Window;
+  for (MachineFunction::iterator BI = MBB.getIterator(),
+                                 BE = MBB.getParent()->end();
+       BI != BE && Window.size() < 32; ++BI) {
+    MachineBasicBlock::instr_iterator I =
+        &*BI == &MBB ? std::next(Begin->getIterator()) : BI->instr_begin();
+    bool Left = false;
+    for (; I != BI->instr_end() && Window.size() < 32; ++I) {
+      if (!Regions->contains(*I)) {
+        Left = true;
+        break;
+      }
+      if (!I->isMetaInstruction() && !I->isBundled())
+        Window.push_back(&*I);
+    }
+    if (Left)
+      break;
+  }
+
+  // Per window instruction: wait states (s_nop) and VALU slots (v_nop) it
+  // needs.
+  auto Needs = [&]() {
+    SmallVector<std::pair<unsigned, unsigned>, 32> W;
+    for (MachineInstr *MI : Window) {
+      CurrCycleInstr = MI;
+      W.push_back({PreEmitNoopsCommon(MI),
+                   (unsigned)std::max(0, checkWMMACoexecutionHazards(MI))});
+    }
+    CurrCycleInstr = nullptr;
+    return W;
+  };
+  unsigned Pad = 0, VPad = 0;
+  for (auto [W, V] : Needs()) {
+    Pad = std::max(Pad, W);
+    VPad = std::max(VPad, V);
+  }
+  if (VPad)
+    emitVNops(MBB, Begin->getIterator(), VPad);
+  return Pad;
+}
+
 unsigned GCNHazardRecognizer::PreEmitNoops(MachineInstr *MI) {
   assert(isHazardRecognizerMode());
+  if (Regions) {
+    if (Regions->contains(*MI))
+      return 0;
+    if (AMDGPU::isExactRegionBegin(*MI))
+      return exactRegionEntryNoops(MI);
+  }
   CurrCycleInstr = MI;
   unsigned W = PreEmitNoopsCommon(MI);
   fixHazards(MI);
@@ -818,6 +895,10 @@ void GCNHazardRecognizer::AdvanceCycle() {
   HasPendingWMMACoexecHazard = false;
 
   if (CurrCycleInstr->isBundle()) {
+    if (Regions && Regions->contains(*CurrCycleInstr)) {
+      CurrCycleInstr = nullptr;
+      return;
+    }
     processBundle();
     return;
   }
