@@ -800,6 +800,17 @@ bool AMDGPULowerVGPREncoding::run(MachineFunction &MF) {
   // after an end marker this pass continues from the mode the author left.
   AMDGPU::ExactRegionInfo Regions(MF);
   ExitModes.clear();
+  // An S_SET_VGPR_MSB before this pass came from the author
+  // (llvm.amdgcn.s.set.vgpr.msb); outside a region the mode is this pass's.
+  for (const MachineBasicBlock &B : MF)
+    for (const MachineInstr &MI : B)
+      if (MI.getOpcode() == AMDGPU::S_SET_VGPR_MSB &&
+          (Regions.empty() || !Regions.isInRegion(MI)))
+        MF.getFunction().getContext().diagnose(DiagnosticInfoUnsupported(
+            MF.getFunction(),
+            "llvm.amdgcn.s.set.vgpr.msb outside an exact region (the VGPR MSB "
+            "mode is managed by the compiler there)",
+            MI.getDebugLoc()));
   if (!Regions.empty()) {
     Changed |= runUserMode(MF, &Regions);
     TII = ST.getInstrInfo();

@@ -2132,6 +2132,11 @@ bool SIInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
 
   switch (MI.getOpcode()) {
   default: return TargetInstrInfo::expandPostRAPseudo(MI);
+  case AMDGPU::SI_SET_VGPR_MSB_USER:
+    BuildMI(MBB, MI, DL, get(AMDGPU::S_SET_VGPR_MSB))
+        .addImm(MI.getOperand(0).getImm() & 0xffff);
+    MI.eraseFromParent();
+    break;
   case AMDGPU::S_MOV_B64_term:
     // This is only a terminator to get the correct spill code placement during
     // register allocation.

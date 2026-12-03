@@ -399,6 +399,15 @@ def int_amdgcn_exact_region_end :
   Intrinsic<[], [], [IntrNoMem, IntrHasSideEffects, IntrConvergent, IntrWillReturn,
                      IntrNoCallback, IntrNoFree]>;
 
+// s_set_vgpr_msb <imm>: switch the VGPR MSB mode (gfx1250, 1024 addressable
+// VGPRs). imm[7:0] is the new mode (src0[1:0], src1[3:2], src2[5:4],
+// dst[7:6]), imm[15:8] the previous one. The mode is otherwise managed by the
+// backend, so this is only accepted where the author owns it: inside an exact
+// region or in an "amdgpu-exact-asm" / "amdgpu-user-vgpr-msb" function.
+def int_amdgcn_s_set_vgpr_msb :
+  Intrinsic<[], [llvm_i32_ty], [ImmArg<ArgIndex<0>>, IntrNoMem, IntrHasSideEffects,
+                                IntrConvergent, IntrWillReturn, IntrNoCallback, IntrNoFree]>;
+
 // The first parameter is a mask that determines the types of instructions that
 // you would like to synchronize around and add to a scheduling group. The
 // values of the mask are defined above for sched_barrier. These instructions
