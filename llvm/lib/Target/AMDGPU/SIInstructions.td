@@ -619,6 +619,22 @@ def SCHED_BARRIER : SPseudoInstSI<(outs), (ins i32imm:$mask),
   let isMeta = 1;
 }
 
+// llvm.amdgcn.s.set.vgpr.msb: the author's s_set_vgpr_msb. Selected to this
+// pseudo, which has no register defs (S_SET_VGPR_MSB defines MODE, which would
+// perturb the code around it before RA), and expanded to S_SET_VGPR_MSB in
+// expandPostRAPseudo, before the VGPR MSB pass tracks and checks it.
+let SubtargetPredicate = Has1024AddressableVGPRs in
+def SI_SET_VGPR_MSB_USER : SPseudoInstSI<(outs), (ins i32imm:$simm16),
+  [(int_amdgcn_s_set_vgpr_msb (i32 timm:$simm16))]> {
+  let SchedRW = [];
+  let hasNoSchedulingInfo = 1;
+  let hasSideEffects = 1;
+  let mayLoad = 0;
+  let mayStore = 0;
+  let isConvergent = 1;
+  let Size = 4;
+}
+
 // Exact region markers (see int_amdgcn_exact_region_begin). They emit nothing,
 // are scheduling boundaries, and are what the late passes look for to find
 // the instructions they must leave alone.
